@@ -5,42 +5,42 @@
     {
       "function": "load16",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "load32",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "load64",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "load128",
       "verdict": "unknown",
-      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "store16",
       "verdict": "unknown",
-      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "store64",
       "verdict": "unknown",
-      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "copy32",
       "verdict": "unknown",
-      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "put",
       "verdict": "unknown",
-      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "equal_bytes",
@@ -56,29 +56,29 @@
     {
       "function": "match8",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "match16",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "match32",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "match_about",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "extend_match",
       "verdict": "unknown",
-      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     }
   ],
   "final_build": "passed",
-  "seconds": 7
+  "seconds": 6
 }

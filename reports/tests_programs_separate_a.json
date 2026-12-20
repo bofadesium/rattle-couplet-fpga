@@ -5,7 +5,7 @@
     {
       "function": "best",
       "verdict": "unknown",
-      "why": "not checked: generic function"
+      "why": "not checked: generic over a type (its contract takes the type and its trait members)"
     },
     {
       "function": "max",

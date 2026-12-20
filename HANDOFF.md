@@ -35,13 +35,20 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   every field equal; literals are `record { f = v }`; witnesses return `Name { f: v }`. Cases sort2 and
   halve: weak COUPLET, fixed ONE-LINER. No reach gain on real crates.
 
+- 0.4.0: level generics. `fn.levels`/`level_generic`/`logic_level` in `read_one`; the context is
+  `Trivial {_}` and contract names get `{level, 𝓁…}`. Strategy 4, `unique_leibniz`: an ensures
+  `Lift (… (P : T → Type 0) → P E → P res_r)` gives `E ≡ res_r` via `hr.lower (λ v. E ≡ v) (λ i. E)`,
+  then omega (grind for bool). Reach 13 of 154: 11 ONE-LINER, 1 COUPLET, 1 DRAFT (`equal_bytes`).
+  Type generics stay DRAFT (their contract takes the type and trait members; u8 lacks those traits).
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
+- Next step: 0.5, functions in submodules and impl blocks (`scan.py` first, to see how many there are).
 - Plan (the owner, 2026-12-20): 0.4 generics at
-  u8, 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
+  u8 (done for level generics), 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
   (ask before any API). Later, ask first: community libraries. README after that.
 
 ## Decisions

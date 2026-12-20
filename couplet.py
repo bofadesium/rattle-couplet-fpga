@@ -47,6 +47,7 @@ class Function:
         self.total = "#[total]" in attrs
         self.has_ensures = has_ensures
         self.has_requires = has_requires
+        self.levels, self.level_generic, self.logic_level = 0, False, "𝓁"
         self.body_open = body_open  # index of the body's `{` in the source text
         self.skip = None            # a reason, if couplet can't check it
 
@@ -149,8 +150,13 @@ def read_one(text, m):
         attrs.append(above.pop().strip())
     i = m.end()
     generic = text[i] == "<"
+    levels_only = False
     if generic:
-        i = matching_close(text, i, "<", ">") + 1
+        close = matching_close(text, i, "<", ">")
+        # `<level l, level m>` are logic levels, not types: the contract just takes them as levels.
+        generics = split_top(text[i + 1:close], ",")
+        levels_only = all(g.startswith("level ") for g in generics)
+        i = close + 1
     open_paren = text.index("(", i)
     close_paren = matching_close(text, open_paren, "(", ")")
     params = []
@@ -183,8 +189,16 @@ def read_one(text, m):
     r = re.match(r"\s*->\s*([A-Za-z0-9_]+)", signature)
     ret = r.group(1) if r else None
     fn = Function(name, params, ret, attrs, "ensures" in clauses, "requires" in clauses, body_open)
-    if generic:
-        fn.skip = "generic function"
+    fn.levels = len(generics) if generic and levels_only else 0
+    fn.logic_level, fn.level_generic = "𝓁", generic and levels_only
+    logic = re.search(r"\blogic\s+([A-Za-z_][A-Za-z0-9_]*)", signature)
+    if fn.levels and logic:
+        fn.levels -= 1   # `logic l` makes that level the logic's own, which the contract already has
+        least = re.search(r"\b" + logic.group(1) + r"\s*>=\s*(\d+)\b", signature)
+        if least:
+            fn.logic_level = f"{least.group(1)} ⊔ 𝓁"   # `where l >= 1`: the logic's level is at least 1
+    if generic and not levels_only:
+        fn.skip = "generic over a type (its contract takes the type and its trait members)"
     elif not fn.has_ensures:
         fn.skip = "no ensures"
     elif ret not in SUPPORTED and ret not in STRUCTS:
@@ -355,8 +369,24 @@ class Ty:
         return f"◌≢◌ {{A = Bool}} {r} {s}", "λ e. grind (e)"
 
 
-def ctx():
-    return "(ct : Trivial {𝓁}) (cc : ThisCall)"
+def ctx(f):
+    """A level-generic function's contract takes its levels too: give each one 𝓁, and let AnTT work out
+    the level of `ct` (with `where l >= 1` it is 1 ⊔ 𝓁)."""
+    return "(ct : Trivial {_}) (cc : ThisCall)" if f.level_generic else "(ct : Trivial {𝓁}) (cc : ThisCall)"
+
+
+def level_args(f):
+    if not f.level_generic:
+        return ""
+    return " {" + ", ".join([f.logic_level] + ["𝓁"] * f.levels) + "}"
+
+
+def ens_name(f):
+    return f"{f.name}-ensures" + level_args(f)
+
+
+def req_name(f):
+    return f"{f.name}-requires" + level_args(f)
 
 
 def inputs(f):
@@ -371,21 +401,21 @@ def probe_lemmas(f, lemmas):
     _, args, binds, _ = inputs(f)
     rt = Ty(f.ret).antt
     lemmas.add(("probe-ens", f.name),
-               f"couplet-probe-ens-{f.name} {{𝓁}} : {ctx()} {binds}(res_r : {rt}) → "
-               f"{f.name}-ensures ct cc {args} res_r → ⊥\n"
+               f"couplet-probe-ens-{f.name} {{𝓁}} : {ctx(f)} {binds}(res_r : {rt}) → "
+               f"{ens_name(f)} ct cc {args} res_r → ⊥\n"
                f"couplet-probe-ens-{f.name} ct cc {args} res_r h = h")
     lemmas.add(("probe-req", f.name),
-               f"couplet-probe-req-{f.name} {{𝓁}} : {ctx()} {binds}→ "
-               f"{f.name}-requires ct cc {args} → ⊥\n"
+               f"couplet-probe-req-{f.name} {{𝓁}} : {ctx(f)} {binds}→ "
+               f"{req_name(f)} ct cc {args} → ⊥\n"
                f"couplet-probe-req-{f.name} ct cc {args} h = h")
 
 
 def vacuous_lemma(f):
     _, args, binds, facts = inputs(f)
-    hyps = [h for _, h in facts] + [f"{f.name}-requires ct cc {args}"]
+    hyps = [h for _, h in facts] + [f"{req_name(f)} ct cc {args}"]
     names = [n for n, _ in facts] + ["hq"]
     tactic = "grind" if uses_bool(f) else "omega"
-    return (f"pub couplet-vacuous-{f.name} {{𝓁}} : {ctx()} {binds}→ {' → '.join(hyps)} → ⊥\n"
+    return (f"pub couplet-vacuous-{f.name} {{𝓁}} : {ctx(f)} {binds}→ {' → '.join(hyps)} → ⊥\n"
             f"couplet-vacuous-{f.name} ct cc {args} {' '.join(names)} = {tactic} ({', '.join(names)})")
 
 
@@ -403,13 +433,13 @@ def unique_head(f, suffix, req):
     rt = Ty(f.ret)
     hyps = facts + [(f"rgr{i}", h) for i, h in enumerate(rt.ranges("res_r"))]
     hyps += [(f"rgs{i}", h) for i, h in enumerate(rt.ranges("res_s"))]
-    hyps += [("hq", f"{f.name}-requires ct cc {args}"), ("hr", f"{f.name}-ensures ct cc {args} res_r"),
-             ("hs", f"{f.name}-ensures ct cc {args} res_s")]
+    hyps += [("hq", f"{req_name(f)} ct cc {args}"), ("hr", f"{ens_name(f)} ct cc {args} res_r"),
+             ("hs", f"{ens_name(f)} ct cc {args} res_s")]
     names = [n for n, _ in hyps]
     used = [n for n in names if not (n == "hq" and req.startswith("Unit"))]   # omega refuses a Unit
     parts = rt.same("res_r", "res_s")
     goal = " × ".join(f"({g})" for g, _ in parts) if len(parts) > 1 else parts[0][0]
-    head = (f"pub couplet-{suffix}-{f.name} {{𝓁}} : {ctx()} {binds}(res_r res_s : {rt.antt}) → "
+    head = (f"pub couplet-{suffix}-{f.name} {{𝓁}} : {ctx(f)} {binds}(res_r res_s : {rt.antt}) → "
             f"{' → '.join(h for _, h in hyps)} → {goal}\n"
             f"couplet-{suffix}-{f.name} ct cc {args} res_r res_s {' '.join(names)} = ")
     return head, used, parts
@@ -430,6 +460,23 @@ def unique_grind(f, req):
     """Only for functions with a bool: omega doesn't reason about Bool, and grind does."""
     head, names, parts = unique_head(f, "unique-grind", req)
     return head + each_part(parts, f"grind ({', '.join(names)})")
+
+
+LEIBNIZ = re.compile(r"^Lift \{[^}]*\} \(\(P : [^)]*\) → P (.+) → P res_r\)$")
+
+
+def unique_leibniz(f, ens, req):
+    """For an ensures that says "res_r has every property E has" (a Leibniz equality). Apply it to the property
+    "equals E" to get E ≡ res_r, then omega (grind for a bool). None if ensures isn't in that form."""
+    m = LEIBNIZ.match(ens.strip())
+    head, names, parts = unique_head(f, "unique-leibniz", req)
+    if not m or len(parts) > 1:
+        return None
+    e = m.group(1)
+    eq = lambda h: f"{h}.lower (λ v. {e} ≡ v) (λ i. {e})"
+    rest = [n for n in names if n not in ("hr", "hs")]
+    tactic = "grind" if uses_bool(f) else "omega"   # omega doesn't reason about Bool
+    return head + f"{tactic} ({', '.join(rest + [eq('hr'), eq('hs')])})"
 
 
 def unique_split(f, shape, req, limit=64):
@@ -553,10 +600,10 @@ def confirm_lemma(f, cex, req_text, ens_text, tag):
     parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(cex["inputs"][p])]
     parts += [(fact, "omega") for v in (r, s) for fact in rt.real_ranges(v)]
     parts += [rt.differ(r, s),
-              (f"{f.name}-requires ct cc {args}", proof_of(req_text)),
-              (f"{f.name}-ensures ct cc {args} ({rt.literal(r)})", proof_of(ens_text)),
-              (f"{f.name}-ensures ct cc {args} ({rt.literal(s)})", proof_of(ens_text))]
-    return (f"pub couplet-confirm{tag}-{f.name} {{𝓁}} : {ctx()} → "
+              (f"{req_name(f)} ct cc {args}", proof_of(req_text)),
+              (f"{ens_name(f)} ct cc {args} ({rt.literal(r)})", proof_of(ens_text)),
+              (f"{ens_name(f)} ct cc {args} ({rt.literal(s)})", proof_of(ens_text))]
+    return (f"pub couplet-confirm{tag}-{f.name} {{𝓁}} : {ctx(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
             f"couplet-confirm{tag}-{f.name} ct cc = ({', '.join(q for _, q in parts)})")
 
@@ -567,11 +614,11 @@ def impossible_lemma(f, at, req_text, tag):
     rt = Ty(f.ret)
     facts = rt.ranges("res_r")
     names = [f"rgr{i}" for i in range(len(facts))]
-    no_result = f"(res_r : {rt.antt}) → " + "".join(f"{h} → " for h in facts) + f"{f.name}-ensures ct cc {args} res_r → ⊥"
+    no_result = f"(res_r : {rt.antt}) → " + "".join(f"{h} → " for h in facts) + f"{ens_name(f)} ct cc {args} res_r → ⊥"
     tactic = "grind" if has_bool(f.ret) else "omega"
     proof = f"λ res_r {' '.join(names + ['hr'])}. {tactic} ({', '.join(names + ['hr'])})"
-    return (f"pub couplet-impossible{tag}-{f.name} {{𝓁}} : {ctx()} → "
-            f"({f.name}-requires ct cc {args}) × ({no_result})\n"
+    return (f"pub couplet-impossible{tag}-{f.name} {{𝓁}} : {ctx(f)} → "
+            f"({req_name(f)} ct cc {args}) × ({no_result})\n"
             f"couplet-impossible{tag}-{f.name} ct cc = ({proof_of(req_text)}, {proof})")
 
 
@@ -630,10 +677,13 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     unread = [f for f in checked if ("probe-ens", f.name) not in types or ("probe-req", f.name) not in types]
     if unread:
         # Every probe is wrong on purpose. One that AnTT never answered means the copy didn't get that far.
+        antt = [b.split("\n")[0] for path, line, b in errors_by_line(output, "Couplet.antt") if path.endswith("Couplet.antt")
+                and lemmas.key_at(line) and "computed as far as they go" not in b]
         first = next((line for line in output.splitlines() if line.startswith("ERROR")), "no AnTT answer")
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown",
-                               "why": "the copy doesn't build: " + first[:160]}
+                               "why": ("AnTT couldn't state the lemma: " + antt[0][:150]) if antt
+                               else "the copy doesn't build: " + first[:160]}
         report["functions"] = list(results.values())
         report["log"] = str(copy / "couplet-probe.log")
         return report
@@ -660,6 +710,9 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             lemmas.add(("unique-split", f.name), split)
         if uses_bool(f):
             lemmas.add(("unique-grind", f.name), unique_grind(f, req))
+        leibniz = unique_leibniz(f, ens, req)
+        if leibniz:
+            lemmas.add(("unique-leibniz", f.name), leibniz)
     ok, output, errors, outside = run(lemmas, "check")
     failed = {}
     for path, line, block in errors:
@@ -683,7 +736,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     confirm = Lemmas(crate_name, checked)
     for f in checked:
         req, ens, _ = shapes[f.name]
-        if not any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind")):
+        if not any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind", "unique-leibniz")):
             for k, cex in enumerate(candidates[f.name]):
                 confirm.add(("confirm", f.name, k), confirm_lemma(f, cex, req, ens, k))
     confirmed = set()
@@ -718,6 +771,9 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         elif ("unique-grind", f.name) in proved:
             entry.update(verdict="tight", strategy="grind (for bool)")
             keep[f.name] = [("unique-grind", f.name)]
+        elif ("unique-leibniz", f.name) in proved:
+            entry.update(verdict="tight", strategy="Leibniz equality + " + ("grind" if uses_bool(f) else "omega"))
+            keep[f.name] = [("unique-leibniz", f.name)]
         else:
             done = sorted(k for k in confirmed if k[1] == f.name)
             if done:
@@ -753,6 +809,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 final.add(key, unique_split(f, shape, req))
             elif kind == "unique-grind":
                 final.add(key, unique_grind(f, req))
+            elif kind == "unique-leibniz":
+                final.add(key, unique_leibniz(f, ens, req))
             elif kind == "confirm":
                 final.add(key, confirm_lemma(f, candidates[f.name][key[2]], req, ens, key[2]))
     ok, output, errors, outside = run(final, "final")
@@ -864,7 +922,7 @@ def accept(fn, reason):
 
 # ---------------------------------------------------------------- output
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # plain key: (poetic name, plain name, default color). Listed worst first, the order of the report.
 VERDICTS = {

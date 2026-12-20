@@ -7,9 +7,14 @@
 | 0.1.0 | 8 | u8 to u64 only |
 | 0.2.0 | 10 | adds bool and usize: zlib `compress_bound` ONE-LINER, `equal_bytes` DRAFT |
 | 0.3.0 | 10 | adds structs of those; no new real function qualifies |
+| 0.4.0 | 13 | adds level generics (`<level l>`): `levels/hidden::down`, `inherits::same`, `block::keep`, all ONE-LINER |
 
-After 0.3.0 the rest are: 50 generic, 43 another result type (mostly f32, Result, none), 29 no `ensures`,
-22 another parameter type (mostly `&[u8]`). `scan.py` prints this table.
+0.4.0 results on all 13 (`reports/release-0.4.log`): 11 ONE-LINER, 1 COUPLET (`clauses::small`),
+1 DRAFT (zlib `equal_bytes`). Type generics are still skipped (see CHANGELOG).
+
+After 0.4.0 the rest are: 51 another result type (mostly f32, Result, none), 38 no `ensures`,
+27 another parameter type (mostly `&[u8]`), 25 generic over a type. `scan.py` prints this table.
+(The buckets moved from 0.3 because the scan now reads level generics and multi-line signatures.)
 
 ## The first run (0.1.0)
 

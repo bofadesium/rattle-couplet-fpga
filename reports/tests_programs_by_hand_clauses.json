@@ -5,7 +5,7 @@
     {
       "function": "halves",
       "verdict": "unknown",
-      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "below",
@@ -46,7 +46,7 @@
     {
       "function": "greet",
       "verdict": "unknown",
-      "why": "not checked: result type Result is not an unsigned integer, usize or bool"
+      "why": "not checked: result type Result is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "quiet",
@@ -74,5 +74,5 @@
     }
   ],
   "final_build": "passed",
-  "seconds": 6
+  "seconds": 5
 }

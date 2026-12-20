@@ -17,14 +17,14 @@
     {
       "function": "compress",
       "verdict": "unknown",
-      "why": "not checked: parameter data: &[u8] is not an unsigned integer, usize or bool"
+      "why": "not checked: parameter data: &[u8] is not an unsigned integer, usize, bool or a struct of those"
     },
     {
       "function": "decompress",
       "verdict": "unknown",
-      "why": "not checked: result type Result is not an unsigned integer, usize or bool"
+      "why": "not checked: result type Result is not an unsigned integer, usize, bool or a struct of those"
     }
   ],
   "final_build": "passed",
-  "seconds": 5
+  "seconds": 4
 }

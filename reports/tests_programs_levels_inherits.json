@@ -4,8 +4,15 @@
   "functions": [
     {
       "function": "same",
-      "verdict": "unknown",
-      "why": "not checked: generic function"
+      "contract": "requires: Unit {1 ⊔ 𝓁}\nensures: Lift {1, 1 ⊔ 𝓁} ((P : ℕ → Type 0) → P in_x → P res_r)",
+      "hash": "c695bc157d56b99c",
+      "verdict": "tight",
+      "strategy": "Leibniz equality + omega",
+      "existence": "holds: total and verified",
+      "strategies": {
+        "omega": "not proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
     },
     {
       "function": "seven",
@@ -22,7 +29,7 @@
     {
       "function": "keep",
       "verdict": "unknown",
-      "why": "not checked: generic function"
+      "why": "not checked: no ensures"
     }
   ],
   "final_build": "passed",

@@ -10,3 +10,8 @@ One line per release: what Couplet can now check, and what it found.
 - 0.3.0: plain structs whose fields are unsigned integers or bools (uniqueness = every field equal);
   found `sort2` and `halve` weak contracts loose; reach unchanged at 10 of 154, since no real checked
   crate returns such a struct from a top-level function.
+- 0.4.0: functions generic over a level (`<level l>`), checked for every level; a new strategy reads an
+  ensures of the form "res has every property E has" (a Leibniz equality) as res = E. Found 3 more real
+  contracts tight (`levels/hidden::down`, `inherits::same`, `block::keep`); reach 10 → 13 of 154.
+  Not covered: functions generic over a type. Checking them "at u8" isn't possible as asked: their
+  contract takes the type and its trait members as inputs, and u8 doesn't have those traits. They stay DRAFT.
