@@ -14,7 +14,7 @@
 
 After 0.4.0 the rest are: 51 another result type (mostly f32, Result, none), 38 no `ensures`,
 27 another parameter type (mostly `&[u8]`), 25 generic over a type. `scan.py` prints this table.
-(The buckets moved from 0.3 because the scan now reads level generics and multi-line signatures.)
+(The buckets differ from the 0.3 line because scan.py changed during 0.4; I did not trace each shift.)
 
 ## The first run (0.1.0)
 
