@@ -679,10 +679,23 @@ def counterexample(block, f):
 
 
 def searched_counterexamples(f, limit=27):
-    """For a bool result, the only possible pair is true and false: try them at sample inputs."""
-    if f.ret != "bool":
+    """For a bool result, the only possible pair is true and false: try them at sample inputs. For a
+    struct with a bool field (where omega prints no values), try results that differ in one field."""
+    if f.ret == "bool":
+        return [{"inputs": c, "r": "true", "s": "false"} for c in candidate_inputs(f, limit)]
+    ty = Ty(f.ret)
+    if not (ty.fields and has_bool(f.ret)):
         return []
-    return [{"inputs": c, "r": "true", "s": "false"} for c in candidate_inputs(f, limit)]
+    results = ty.samples()
+    pairs = [(r, s) for i, r in enumerate(results) for s in results[i + 1:]
+             if sum(r[k] != s[k] for k in r) == 1]
+    found = []
+    for c in candidate_inputs(f, limit):
+        for r, s in pairs:
+            found.append({"inputs": c, "r": r, "s": s})
+            if len(found) >= limit:
+                return found
+    return found
 
 
 def literal_args(f, at):
@@ -1036,7 +1049,7 @@ def accept(fn, reason):
 
 # ---------------------------------------------------------------- output
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 # plain key: (poetic name, plain name, default color). Listed worst first, the order of the report.
 VERDICTS = {

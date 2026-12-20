@@ -57,12 +57,16 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   only with the owner's yes: `gh repo create notrabbits/rattle-couplet --public --source
   ~/Projects/rattle-couplet --push`. After later changes here, redo the split and rewrite.
 
+- 0.5.1 and the adder dogfood: `playground/adder` (full adder and 4-bit ripple-carry adder over
+  `bool`, specs `bit`, `nibble`, `sum4`). Log in `reports/DOGFOOD.md`. `searched_counterexamples` now
+  tries struct results that differ in one field when the struct has a bool.
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
-- Next step: the adder dogfood (`playground/adder`, log in `reports/DOGFOOD.md`), then 0.6 prover fallback.
+- Next step: 0.6 prover fallback (attempts written by Claude, checked by AnTT; no external API without OK).
 - Plan (owner, 2026-12-20): 0.4 generics at
   u8 (done for level generics), 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
   (ask before any API). Later, ask first: community libraries. README after that.

@@ -24,3 +24,6 @@ One line per release: what Couplet can now check, and what it found.
   submodule and method functions count. Inline `mod x { }` blocks: 21 functions, none qualifies, not
   read. `&self` methods aren't supported. Fixed: AnTT prints at most 100 errors, and lemmas past that
   were taken as proved in the check round (the final build caught it); they are now built again.
+- 0.5.1: counterexamples for results that are structs with bool fields (results differing in one field,
+  each confirmed by a lemma). Found in the adder dogfood (`reports/DOGFOOD.md`): both loose first
+  contracts (full adder, 4-bit adder) COUPLET, both tightened ones ONE-LINER.
