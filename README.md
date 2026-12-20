@@ -18,7 +18,7 @@ A first try at "the bigger of two numbers":
 
 ```
 pub fn bigger(x: u8, y: u8) -> u8
-    ensures { specs.is_max x y result }        -- is_max x y r = (x ≤ r) × (y ≤ r)
+    ensures { specs.is_max x y result }        // is_max x y r = (x ≤ r) × (y ≤ r)
 ```
 
 ```
@@ -53,7 +53,7 @@ The report is sorted worst first, in that order.
 ## What it found
 
 On Rattle's own tests and examples (see [reports/MILESTONE6.md](reports/MILESTONE6.md)), 26 of 339 public
-functions are in reach today. 23 are ONE-LINER, among them 9 zlib functions. One real test contract is
+functions are in reach today. 23 are ONE-LINER, among them 10 zlib functions. One real test contract is
 loose: `tests/programs/by_hand/clauses::small` promises only `result < 5`. Two are DRAFT.
 
 ## Install
@@ -94,7 +94,7 @@ Colors turn off when the output isn't a terminal or when `NO_COLOR` is set.
 ```toml
 plain = false            # true: plain verdict names
 
-[colors]                 # by poetic or plain name, any CSS-style hex color
+[colors]                 # by poetic or plain name, as "#rrggbb"
 COUPLET = "#e0a030"
 tight = "#57ab5a"
 ```
@@ -122,8 +122,8 @@ A final build with only the winning proofs must pass, or every verdict in that c
   floats and type generics are not, yet.
 - A crate with more than about 50 checkable functions may come out DRAFT, because AnTT prints at most 100
   errors per build. It is never reported wrongly.
-- Couplet trusts Rattle and AnTT. It adds no trust of its own: every verdict except DRAFT rests on a proof
-  AnTT checked.
+- Every verdict except DRAFT rests on a lemma AnTT checked. You also trust that Couplet states each lemma
+  correctly; the lemma files are kept in `work/<crate>/couplet-*.antt` for review.
 
 ## Related work
 
