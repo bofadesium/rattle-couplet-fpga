@@ -57,7 +57,7 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
 
 ## Next
 - Next step: the adder dogfood (`playground/adder`, log in `reports/DOGFOOD.md`), then 0.6 prover fallback.
-- Plan (the owner, 2026-12-20): 0.4 generics at
+- Plan (owner, 2026-12-20): 0.4 generics at
   u8 (done for level generics), 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
   (ask before any API). Later, ask first: community libraries. README after that.
 
