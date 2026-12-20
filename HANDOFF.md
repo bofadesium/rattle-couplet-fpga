@@ -41,12 +41,18 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   then omega (grind for bool). Reach 13 of 154: 11 ONE-LINER, 1 COUPLET, 1 DRAFT (`equal_bytes`).
   Type generics stay DRAFT (their contract takes the type and trait members; u8 lacks those traits).
 
+- 0.5.0: submodule files. `module_files` lists the files a `mod x;` line declares; `read_crate` reads
+  each, names functions `tables::length_symbol`; `f.cname` (`tables-length_symbol`) is the contract
+  and lemma name. Contracts still import from `Rattle.CRATE.contracts`. Witnesses patch `f.file`.
+  A submodule function using a struct is skipped (Rattle calls it `tables-Run`; not wired). Reach 24 of
+  228: 21 ONE-LINER, 1 COUPLET, 2 DRAFT. Impl methods: 0 of 237 qualify.
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
-- Next step: 0.5, functions in submodules and impl blocks (`scan.py` first, to see how many there are).
+- Next step: the adder dogfood (`playground/adder`, log in `reports/DOGFOOD.md`), then 0.6 prover fallback.
 - Plan (the owner, 2026-12-20): 0.4 generics at
   u8 (done for level generics), 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
   (ask before any API). Later, ask first: community libraries. README after that.

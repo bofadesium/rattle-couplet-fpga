@@ -3,7 +3,7 @@
 import collections, re, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
-from couplet import ROOT, read_functions, root_file
+from couplet import ROOT, read_crate, root_file
 
 reasons, checkable, crates = collections.Counter(), [], 0
 for top in ["tests/programs", "examples", "tests/first_programs"]:
@@ -12,14 +12,14 @@ for top in ["tests/programs", "examples", "tests/first_programs"]:
         if not root or not re.search(r"(rattle_library|rattle_binary|program_test)\(\s*name", build.read_text()):
             continue
         crates += 1
-        for f in read_functions(root.read_text()):
+        for f in read_crate(d, root):
             why = f.skip or "checkable"
             why = re.sub(r"parameter \w+: .*? is", "a parameter is", why)
             why = re.sub(r"result type .*? is", "the result is", why)
             reasons[why] += 1
             if not f.skip:
                 checkable.append(f"{d.relative_to(ROOT)}:{f.name}")
-print(f"{crates} crates, {sum(reasons.values())} top-level pub fns in root files")
+print(f"{crates} crates, {sum(reasons.values())} top-level pub fns in their module files")
 for why, n in reasons.most_common():
     print(f"| {n} | {why} |")
 print("checkable:", " ".join(checkable))

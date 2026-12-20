@@ -1,0 +1,20 @@
+{
+  "crate": "tests/programs/counter",
+  "target": "counter",
+  "functions": [
+    {
+      "function": "counters::count_from_zero",
+      "contract": "requires: Unit {𝓁}\nensures: Lift {0, 𝓁} (Path ℕ res_r 200)",
+      "hash": "02c8ae29a5aebb70",
+      "verdict": "tight",
+      "strategy": "omega",
+      "existence": "not refuted at 0, 1 and max",
+      "strategies": {
+        "omega": "proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
+    }
+  ],
+  "final_build": "passed",
+  "seconds": 7
+}

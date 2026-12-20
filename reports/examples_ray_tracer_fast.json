@@ -1,0 +1,62 @@
+{
+  "crate": "examples/ray_tracer/fast",
+  "target": "fast",
+  "functions": [
+    {
+      "function": "render",
+      "verdict": "unknown",
+      "why": "not checked: result type Vec is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "mean::mean",
+      "verdict": "unknown",
+      "why": "not checked: result type Color is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "net::thrown",
+      "contract": "requires: Lift {0, 𝓁} (suc in_die ≤ 16)\nensures: Lift {0, 𝓁} (Path ℕ res_r (mixed in_throw 8 / 2 ^ (8 * (15 - in_die)) % 256 * 256))",
+      "hash": "6613bf6109214878",
+      "verdict": "tight",
+      "strategy": "omega",
+      "existence": "not refuted at 0, 1 and max",
+      "strategies": {
+        "omega": "proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
+    },
+    {
+      "function": "node::link",
+      "contract": "requires: Lift {0, 𝓁} (suc in_kind ≤ 8)\nensures: Lift {0, 𝓁} (Path ℕ res_r (8 * in_index + in_kind))",
+      "hash": "ee341f3ab85a327f",
+      "verdict": "tight",
+      "strategy": "omega",
+      "existence": "not refuted at 0, 1 and max",
+      "strategies": {
+        "omega": "proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
+    },
+    {
+      "function": "numbers::fixed",
+      "verdict": "unknown",
+      "why": "not checked: result type Floats is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "numbers::point",
+      "verdict": "unknown",
+      "why": "not checked: result type Vectors is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "numbers::fraction",
+      "verdict": "unknown",
+      "why": "not checked: result type Floats is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "numbers::color",
+      "verdict": "unknown",
+      "why": "not checked: result type Vectors is not an unsigned integer, usize, bool or a struct of those"
+    }
+  ],
+  "final_build": "passed",
+  "seconds": 28
+}

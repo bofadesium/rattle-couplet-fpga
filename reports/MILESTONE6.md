@@ -8,13 +8,20 @@
 | 0.2.0 | 10 | adds bool and usize: zlib `compress_bound` ONE-LINER, `equal_bytes` DRAFT |
 | 0.3.0 | 10 | adds structs of those; no new real function qualifies |
 | 0.4.0 | 13 | adds level generics (`<level l>`): `levels/hidden::down`, `inherits::same`, `block::keep`, all ONE-LINER |
+| 0.5.0 | 24 of 228 | adds submodule files (the total grows from 154 to 228, since their functions now count): 11 more |
 
-0.4.0 results on all 13 (`reports/release-0.4.log`): 11 ONE-LINER, 1 COUPLET (`clauses::small`),
-1 DRAFT (zlib `equal_bytes`). Type generics are still skipped (see CHANGELOG).
+0.5.0 results on all 24 (`reports/release-0.5.log`): 21 ONE-LINER, 1 COUPLET (`clauses::small`),
+2 DRAFT: zlib `equal_bytes` and `tables::distance_symbol` (its ensures uses the spec predicate
+`IsDistance`, which omega can't unfold). New ONE-LINERs: 7 zlib table functions (`length_symbol`,
+`length_base`, `length_extra`, `distance_base`, `distance_extra`, `order`, `reversed_byte`),
+`counter::counters::count_from_zero`, and ray tracer `net::thrown` and `node::link`.
 
-After 0.4.0 the rest are: 51 another result type (mostly f32, Result, none), 38 no `ensures`,
-27 another parameter type (mostly `&[u8]`), 25 generic over a type. `scan.py` prints this table.
-(The buckets differ from the 0.3 line because scan.py changed during 0.4; I did not trace each shift.)
+Impl blocks add nothing yet: of their 237 methods, none qualifies. Most take `self` or `&self`, return
+a type Couplet doesn't handle (structs with other fields, Option, floats, nothing), or have no ensures.
+
+After 0.5.0 the rest are: 92 another result type, 45 no `ensures`, 38 another parameter type,
+29 generic over a type. `scan.py` prints this table. (The buckets differ from earlier lines because
+scan.py changed; I did not trace each shift.)
 
 ## The first run (0.1.0)
 

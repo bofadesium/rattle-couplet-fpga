@@ -15,3 +15,7 @@ One line per release: what Couplet can now check, and what it found.
   contracts tight (`levels/hidden::down`, `inherits::same`, `block::keep`); reach 10 → 13 of 154.
   Not covered: functions generic over a type. Checking them "at u8" isn't possible as asked: their
   contract takes the type and its trait members as inputs, and u8 doesn't have those traits. They stay DRAFT.
+- 0.5.0: functions in submodule files (`mod tables;` → `tables::length_symbol`). Found 10 more real
+  contracts tight (7 zlib table functions, `counter::count_from_zero`, ray tracer `thrown` and `link`)
+  and `tables::distance_symbol` DRAFT (spec predicate beyond omega); reach 13 → 24, now out of 228
+  functions. Impl-block methods: none qualifies yet (they take self, or return unsupported types).

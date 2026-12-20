@@ -50,6 +50,12 @@ class Function:
         self.levels, self.level_generic, self.logic_level = 0, False, "𝓁"
         self.body_open = body_open  # index of the body's `{` in the source text
         self.skip = None            # a reason, if couplet can't check it
+        self.file = None            # its source file, relative to src/
+
+    @property
+    def cname(self):
+        """The name Rattle gives its contract: `tables-length_symbol` for `tables::length_symbol`."""
+        return self.name.replace("::", "-")
 
 
 def strip_comments(text):
@@ -233,6 +239,37 @@ def root_file(crate_dir):
     return None
 
 
+def module_files(crate_dir, root):
+    """The crate's source files with their module path: the root file is "", src/tables.rt declared by
+    `mod tables;` is "tables", src/a/b.rt is "a::b". Files no `mod` line declares aren't part of the crate."""
+    src, found = crate_dir / "src", [(root, "")]
+    for rt in sorted(src.rglob("*.rt")):
+        parts = list(rt.relative_to(src).with_suffix("").parts)
+        if rt == root or parts[-1] == "mod" or parts[-1] in ("lib", "main"):
+            continue
+        parent = root if len(parts) == 1 else src.joinpath(*parts[:-1]).with_suffix(".rt")
+        if parent.exists() and re.search(rf"\bmod\s+{parts[-1]}\s*;", strip_comments(parent.read_text())):
+            found.append((rt, "::".join(parts)))
+    return found
+
+
+def read_crate(crate_dir, root):
+    """The pub functions at the top level of each of the crate's module files."""
+    functions = []
+    for rt, module in module_files(crate_dir, root):
+        for f in read_functions(rt.read_text()):
+            f.file = rt.relative_to(crate_dir / "src")
+            if module:
+                f.name = f"{module}::{f.name}"
+                # Rattle names a submodule's struct `tables-Run`; that isn't wired up yet.
+                if not f.skip and any(t in STRUCTS for t in [f.ret] + [t for _, t in f.params]):
+                    f.skip = "uses a struct from a submodule (not supported yet)"
+            functions.append(f)
+    STRUCTS.clear()
+    STRUCTS.update(read_structs(root.read_text()))
+    return functions
+
+
 def make_copy(crate_dir, tag=""):
     """Copy the crate under work/, so that nothing in the real crate changes."""
     name = re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir))) + tag
@@ -292,7 +329,7 @@ class Lemmas:
     """Builds Couplet.antt, remembering which lines belong to which lemma."""
 
     def __init__(self, crate, functions):
-        names = ", ".join(f"{f.name}-ensures, {f.name}-requires" for f in functions)
+        names = ", ".join(f"{f.cname}-ensures, {f.cname}-requires" for f in functions)
         used = sorted({t for f in functions for t in [f.ret] + [t for _, t in f.params] if t in STRUCTS})
         types = f"from Rattle.{crate}.types use {', '.join(used)}\n" if used else ""
         self.text = HEADER.format(crate=crate, names=names, types=types)
@@ -382,11 +419,11 @@ def level_args(f):
 
 
 def ens_name(f):
-    return f"{f.name}-ensures" + level_args(f)
+    return f"{f.cname}-ensures" + level_args(f)
 
 
 def req_name(f):
-    return f"{f.name}-requires" + level_args(f)
+    return f"{f.cname}-requires" + level_args(f)
 
 
 def inputs(f):
@@ -401,13 +438,13 @@ def probe_lemmas(f, lemmas):
     _, args, binds, _ = inputs(f)
     rt = Ty(f.ret).antt
     lemmas.add(("probe-ens", f.name),
-               f"couplet-probe-ens-{f.name} {{𝓁}} : {ctx(f)} {binds}(res_r : {rt}) → "
+               f"couplet-probe-ens-{f.cname} {{𝓁}} : {ctx(f)} {binds}(res_r : {rt}) → "
                f"{ens_name(f)} ct cc {args} res_r → ⊥\n"
-               f"couplet-probe-ens-{f.name} ct cc {args} res_r h = h")
+               f"couplet-probe-ens-{f.cname} ct cc {args} res_r h = h")
     lemmas.add(("probe-req", f.name),
-               f"couplet-probe-req-{f.name} {{𝓁}} : {ctx(f)} {binds}→ "
+               f"couplet-probe-req-{f.cname} {{𝓁}} : {ctx(f)} {binds}→ "
                f"{req_name(f)} ct cc {args} → ⊥\n"
-               f"couplet-probe-req-{f.name} ct cc {args} h = h")
+               f"couplet-probe-req-{f.cname} ct cc {args} h = h")
 
 
 def vacuous_lemma(f):
@@ -415,8 +452,8 @@ def vacuous_lemma(f):
     hyps = [h for _, h in facts] + [f"{req_name(f)} ct cc {args}"]
     names = [n for n, _ in facts] + ["hq"]
     tactic = "grind" if uses_bool(f) else "omega"
-    return (f"pub couplet-vacuous-{f.name} {{𝓁}} : {ctx(f)} {binds}→ {' → '.join(hyps)} → ⊥\n"
-            f"couplet-vacuous-{f.name} ct cc {args} {' '.join(names)} = {tactic} ({', '.join(names)})")
+    return (f"pub couplet-vacuous-{f.cname} {{𝓁}} : {ctx(f)} {binds}→ {' → '.join(hyps)} → ⊥\n"
+            f"couplet-vacuous-{f.cname} ct cc {args} {' '.join(names)} = {tactic} ({', '.join(names)})")
 
 
 def has_bool(rust):
@@ -439,9 +476,9 @@ def unique_head(f, suffix, req):
     used = [n for n in names if not (n == "hq" and req.startswith("Unit"))]   # omega refuses a Unit
     parts = rt.same("res_r", "res_s")
     goal = " × ".join(f"({g})" for g, _ in parts) if len(parts) > 1 else parts[0][0]
-    head = (f"pub couplet-{suffix}-{f.name} {{𝓁}} : {ctx(f)} {binds}(res_r res_s : {rt.antt}) → "
+    head = (f"pub couplet-{suffix}-{f.cname} {{𝓁}} : {ctx(f)} {binds}(res_r res_s : {rt.antt}) → "
             f"{' → '.join(h for _, h in hyps)} → {goal}\n"
-            f"couplet-{suffix}-{f.name} ct cc {args} res_r res_s {' '.join(names)} = ")
+            f"couplet-{suffix}-{f.cname} ct cc {args} res_r res_s {' '.join(names)} = ")
     return head, used, parts
 
 
@@ -603,9 +640,9 @@ def confirm_lemma(f, cex, req_text, ens_text, tag):
               (f"{req_name(f)} ct cc {args}", proof_of(req_text)),
               (f"{ens_name(f)} ct cc {args} ({rt.literal(r)})", proof_of(ens_text)),
               (f"{ens_name(f)} ct cc {args} ({rt.literal(s)})", proof_of(ens_text))]
-    return (f"pub couplet-confirm{tag}-{f.name} {{𝓁}} : {ctx(f)} → "
+    return (f"pub couplet-confirm{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
-            f"couplet-confirm{tag}-{f.name} ct cc = ({', '.join(q for _, q in parts)})")
+            f"couplet-confirm{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
 
 
 def impossible_lemma(f, at, req_text, tag):
@@ -617,9 +654,9 @@ def impossible_lemma(f, at, req_text, tag):
     no_result = f"(res_r : {rt.antt}) → " + "".join(f"{h} → " for h in facts) + f"{ens_name(f)} ct cc {args} res_r → ⊥"
     tactic = "grind" if has_bool(f.ret) else "omega"
     proof = f"λ res_r {' '.join(names + ['hr'])}. {tactic} ({', '.join(names + ['hr'])})"
-    return (f"pub couplet-impossible{tag}-{f.name} {{𝓁}} : {ctx(f)} → "
+    return (f"pub couplet-impossible{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
             f"({req_name(f)} ct cc {args}) × ({no_result})\n"
-            f"couplet-impossible{tag}-{f.name} ct cc = ({proof_of(req_text)}, {proof})")
+            f"couplet-impossible{tag}-{f.cname} ct cc = ({proof_of(req_text)}, {proof})")
 
 
 def candidate_inputs(f, limit=27):
@@ -634,7 +671,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     target, root = crate_target(crate_dir), root_file(crate_dir)
     if root is None:
         return {"crate": str(module_path(crate_dir)), "error": "no src/lib.rt or src/main.rt", "functions": []}
-    functions = read_functions(root.read_text())
+    functions = read_crate(crate_dir, root)
     checked = [f for f in functions if not f.skip]
     results = {f.name: {"function": f.name, "verdict": "unknown", "why": "not checked: " + f.skip} for f in functions if f.skip}
     crate_name = target
@@ -858,17 +895,17 @@ def build_witness(crate_dir, target, root, f, cex, log):
     rt = Ty(f.ret)
     outcome = {}
     for which in ["r", "s"]:
-        copy = make_copy(crate_dir, f"__witness_{f.name}_{which}")
-        source = (copy / "src" / root.name).read_text()
+        copy = make_copy(crate_dir, f"__witness_{f.cname}_{which}")
+        source = (copy / "src" / f.file).read_text()
         patch = f" if {test} {{ return {rt.rust_literal(cex[which])}; }}"
         patched = source[:f.body_open + 1] + patch + source[f.body_open + 1:]
-        (copy / "src" / root.name).write_text(patched)
+        (copy / "src" / f.file).write_text(patched)
         (copy / "proofs" / "Couplet.antt").write_text(
             "from RattleGenerated.Prelude use ThisTarget\nmod Couplet ⦃this_target : ThisTarget⦄ where\n")
         ok, output, secs = bazel_build(copy, target)
         shown = show_value(cex[which])
         log(f"  witness {f.name} returning {shown}: {'accepted' if ok else 'refused'} in {secs:.0f} s")
-        name = f"{re.sub(r'[^A-Za-z0-9_]', '_', str(module_path(crate_dir)))}__{f.name}__returns_{which}"
+        name = f"{re.sub(r'[^A-Za-z0-9_]', '_', str(module_path(crate_dir)))}__{f.cname}__returns_{which}"
         (EVIDENCE / f"{name}.rt").write_text(patched)
         tail = "\n".join(output.strip().splitlines()[-15:])
         (EVIDENCE / f"{name}.log").write_text(tail + "\n")
@@ -922,7 +959,7 @@ def accept(fn, reason):
 
 # ---------------------------------------------------------------- output
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 # plain key: (poetic name, plain name, default color). Listed worst first, the order of the report.
 VERDICTS = {
