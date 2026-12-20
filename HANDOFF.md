@@ -10,12 +10,17 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   the winning proofs and must pass. Cases in `cases/`: weak = COUPLET, fixed = ONE-LINER for bigger,
   min, clamp, abs_diff. Both strategies prove all four fixed cases on their own.
 
+- Milestone 2: existence and vacuous checks, both shown as WRITER'S BLOCK. `cases/impossible` (pred:
+  ensures result < x, never returns at x=0) gives x=0; `cases/vacuous` (requires x < 0 on a u8) is caught.
+  Existence is proved only by totality (a #[total] verified function returns a valid result for every
+  allowed input); otherwise couplet tries to refute it at inputs 0, 1 and max of each parameter.
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
-- Milestone 2 (impossible and vacuous cases: `cases/impossible`, `cases/vacuous` exist), then 3 to 7.
+- Milestone 3 to 7.
 
 ## Decisions
 - Contracts are read from Rattle's own `f-ensures`/`f-requires` (module `Rattle.CRATE.contracts`), not
