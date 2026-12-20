@@ -51,6 +51,12 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   Known gap: the probe round still reads one build, so a crate with over 50 checkable functions would
   lose probes past the 100-error limit and come out DRAFT (no wrong verdict).
 
+- Public release prepared (not pushed): `~/Projects/rattle-couplet`, made with `git subtree split
+  --prefix=rattle/playground/couplet -b couplet-public`, then authors rewritten to the GitHub noreply
+  address and the owner's name scrubbed. README, LICENSE (Apache-2.0) and NOTICE added. To publish,
+  only with the owner's yes: `gh repo create notrabbits/rattle-couplet --public --source
+  ~/Projects/rattle-couplet --push`. After later changes here, redo the split and rewrite.
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
