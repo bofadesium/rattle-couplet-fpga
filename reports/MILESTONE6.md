@@ -8,20 +8,20 @@
 | 0.2.0 | 10 | adds bool and usize: zlib `compress_bound` ONE-LINER, `equal_bytes` DRAFT |
 | 0.3.0 | 10 | adds structs of those; no new real function qualifies |
 | 0.4.0 | 13 | adds level generics (`<level l>`): `levels/hidden::down`, `inherits::same`, `block::keep`, all ONE-LINER |
-| 0.5.0 | 24 of 228 | adds submodule files (the total grows from 154 to 228, since their functions now count): 11 more |
+| 0.5.0 | 26 of 339 | adds submodule files and by-value `self` methods (the total grows, since those functions now count) |
 
-0.5.0 results on all 24 (`reports/release-0.5.log`): 21 ONE-LINER, 1 COUPLET (`clauses::small`),
+0.5.0 results on all 26 (`reports/release-0.5.log`): 23 ONE-LINER, 1 COUPLET (`clauses::small`),
 2 DRAFT: zlib `equal_bytes` and `tables::distance_symbol` (its ensures uses the spec predicate
 `IsDistance`, which omega can't unfold). New ONE-LINERs: 7 zlib table functions (`length_symbol`,
-`length_base`, `length_extra`, `distance_base`, `distance_extra`, `order`, `reversed_byte`),
-`counter::counters::count_from_zero`, and ray tracer `net::thrown` and `node::link`.
+`length_base`, `length_extra`, `distance_base`, `distance_extra`, `order`, `reversed_byte`), zlib
+`Bits::skip` and `Bits::byte`, `counter::counters::count_from_zero`, and ray tracer `net::thrown` and
+`node::link`.
 
-Impl blocks add nothing yet: of their 237 methods, none qualifies. Most take `self` or `&self`, return
-a type Couplet doesn't handle (structs with other fields, Option, floats, nothing), or have no ensures.
+Not read: inline `mod x { }` blocks (21 functions, none would qualify) and `&self` methods.
 
-After 0.5.0 the rest are: 92 another result type, 45 no `ensures`, 38 another parameter type,
-29 generic over a type. `scan.py` prints this table. (The buckets differ from earlier lines because
-scan.py changed; I did not trace each shift.)
+After 0.5.0 the rest are: 165 another result type, 60 another parameter type (including `&self`),
+58 no `ensures`, 29 generic over a type. `scan.py` prints this table. (The buckets differ from earlier
+lines because scan.py changed; I did not trace each shift.)
 
 ## The first run (0.1.0)
 

@@ -51,11 +51,16 @@ class Function:
         self.body_open = body_open  # index of the body's `{` in the source text
         self.skip = None            # a reason, if couplet can't check it
         self.file = None            # its source file, relative to src/
+        self.method = False         # a pub fn in an `impl Type` block
 
     @property
     def cname(self):
-        """The name Rattle gives its contract: `tables-length_symbol` for `tables::length_symbol`."""
-        return self.name.replace("::", "-")
+        """The name Rattle gives its contract: `tables-length_symbol` for `tables::length_symbol`, and
+        `bits-impl-Bits-skip` for the method `bits::Bits::skip`."""
+        parts = self.name.split("::")
+        if self.method:
+            parts = parts[:-2] + ["impl"] + parts[-2:]
+        return "-".join(parts)
 
 
 def strip_comments(text):
@@ -99,6 +104,7 @@ CLAUSE_WORDS = r"(requires|ensures|spec|total_if|panics_only_if|io|limited_to|al
 
 # The crate's plain structs: name -> [(field, type)], set by read_structs for the crate being checked.
 STRUCTS = {}
+STRUCT_NAMES = {}   # a submodule's struct is `bits-Bits` in AnTT
 
 
 def read_structs(source):
@@ -143,11 +149,39 @@ def read_functions(source):
                 fn, i = read_one(text, m)
                 functions.append(fn)
                 continue
+            # `impl Bits { ... }` (not `impl Trait for Bits`): its pub methods are `Bits::skip`.
+            m = IMPL.match(text, i)
+            if m and (i == 0 or not text[i - 1].isalnum()):
+                close = matching_close(text, m.end() - 1, "{", "}")
+                functions += read_methods(text, m.end(), close, m.group(1))
+                i = close + 1
+                continue
         i += 1
     return functions
 
 
-def read_one(text, m):
+IMPL = re.compile(r"\bimpl\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+
+
+def read_methods(text, start, end, owner):
+    """The pub fns directly inside an impl block, read as functions whose `self` is a parameter."""
+    found, depth, i = [], 0, start
+    pattern = re.compile(r"\bpub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
+    while i < end:
+        c = text[i]
+        depth += {"{": 1, "}": -1}.get(c, 0)
+        m = pattern.match(text, i) if depth == 0 else None
+        if m and not (text[i - 1].isalnum() or text[i - 1] == "_"):
+            fn, i = read_one(text, m, owner)
+            fn.name = f"{owner}::{fn.name}"
+            fn.method = True
+            found.append(fn)
+            continue
+        i += 1
+    return found
+
+
+def read_one(text, m, owner=None):
     name = m.group(1)
     # The attributes are the `#[...]` lines just above.
     above = text[:m.start()].rstrip().split("\n")
@@ -170,7 +204,9 @@ def read_one(text, m):
         if not p:
             continue
         if ":" not in p:
-            params.append((p, "self"))
+            # `self` and `mut self` pass the struct itself; `&self` is a reference, which isn't supported.
+            by_value = owner and p.strip().removeprefix("mut ").strip() == "self"
+            params.append(("self", owner) if by_value else (p, "self"))
         else:
             pname, ptype = p.split(":", 1)
             params.append((pname.strip().removeprefix("mut ").strip(), ptype.strip()))
@@ -194,6 +230,8 @@ def read_one(text, m):
     signature = text[close_paren + 1:body_open]
     r = re.match(r"\s*->\s*([A-Za-z0-9_]+)", signature)
     ret = r.group(1) if r else None
+    if ret == "Self" and owner:
+        ret = owner
     fn = Function(name, params, ret, attrs, "ensures" in clauses, "requires" in clauses, body_open)
     fn.levels = len(generics) if generic and levels_only else 0
     fn.logic_level, fn.level_generic = "𝓁", generic and levels_only
@@ -255,18 +293,28 @@ def module_files(crate_dir, root):
 
 def read_crate(crate_dir, root):
     """The pub functions at the top level of each of the crate's module files."""
-    functions = []
+    functions, structs, names = [], {}, {}
     for rt, module in module_files(crate_dir, root):
-        for f in read_functions(rt.read_text()):
+        for f in read_functions(rt.read_text()):   # this sets STRUCTS to this file's structs
             f.file = rt.relative_to(crate_dir / "src")
             if module:
                 f.name = f"{module}::{f.name}"
-                # Rattle names a submodule's struct `tables-Run`; that isn't wired up yet.
-                if not f.skip and any(t in STRUCTS for t in [f.ret] + [t for _, t in f.params]):
-                    f.skip = "uses a struct from a submodule (not supported yet)"
             functions.append(f)
+        for name, fields in STRUCTS.items():
+            if name in structs:   # two files with a struct of one name: leave both out
+                structs[name] = None
+                continue
+            structs[name] = fields
+            if module:
+                names[name] = module.replace("::", "-") + "-" + name
+    clashes = {n for n, fields in structs.items() if fields is None}
+    for f in functions:
+        if not f.skip and clashes & {f.ret, *(t for _, t in f.params)}:
+            f.skip = "uses a struct whose name two of the crate's files define"
     STRUCTS.clear()
-    STRUCTS.update(read_structs(root.read_text()))
+    STRUCTS.update({n: fields for n, fields in structs.items() if fields is not None})
+    STRUCT_NAMES.clear()
+    STRUCT_NAMES.update(names)
     return functions
 
 
@@ -330,15 +378,26 @@ class Lemmas:
 
     def __init__(self, crate, functions):
         names = ", ".join(f"{f.cname}-ensures, {f.cname}-requires" for f in functions)
-        used = sorted({t for f in functions for t in [f.ret] + [t for _, t in f.params] if t in STRUCTS})
+        used = sorted({Ty(t).antt for f in functions for t in [f.ret] + [t for _, t in f.params] if t in STRUCTS})
         types = f"from Rattle.{crate}.types use {', '.join(used)}\n" if used else ""
         self.text = HEADER.format(crate=crate, names=names, types=types)
         self.ranges = []  # (first line, last line, key)
+        self.texts = {}   # key: the lemma's text
+        self.crate, self.functions = crate, functions
 
     def add(self, key, text):
         first = self.text.count("\n") + 2
         self.text += "\n" + text.rstrip() + "\n"
         self.ranges.append((first, self.text.count("\n"), key))
+        self.texts[key] = text
+
+    def after(self, line):
+        """A new file with only the lemmas that start after this line."""
+        rest = Lemmas(self.crate, self.functions)
+        for first, _, key in self.ranges:
+            if first > line:
+                rest.add(key, self.texts[key])
+        return rest
 
     def key_at(self, line):
         for first, last, key in self.ranges:
@@ -355,7 +414,7 @@ class Ty:
         self.rust = rust
         self.fields = STRUCTS.get(rust)
         self.bound = 2 ** WIDTHS[rust] if rust in WIDTHS else None
-        self.antt = rust if self.fields else ("Bool" if rust == "bool" else "ℕ")
+        self.antt = STRUCT_NAMES.get(rust, rust) if self.fields else ("Bool" if rust == "bool" else "ℕ")
 
     def ranges(self, name):
         """The facts that bound a value of this type, one per number in it."""
@@ -694,6 +753,30 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         outside = [e for e in errors if not e[0].endswith("Couplet.antt")]
         return ok, output, errors, outside
 
+    def run_all(lemmas, label):
+        """Build, and return each lemma's errors, and whether the build broke outside Couplet.antt.
+        AnTT prints at most 100 errors, so the lemmas after the last one shown are built again, until
+        every lemma has had its answer. A lemma no build answered is never counted as proved."""
+        failed, round_ = {}, 1
+        while True:
+            ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}")
+            if outside or output.startswith("TIMEOUT"):
+                return failed, True
+            mine = [(line, block) for path, line, block in errors if path.endswith("Couplet.antt")]
+            for line, block in mine:
+                key = lemmas.key_at(line)
+                if key:
+                    failed.setdefault(key, []).append(block)
+            total = re.search(r"found (\d+) errors?", output)
+            if not total or int(total.group(1)) <= len(errors):
+                return failed, False
+            rest = lemmas.after(max((line for line, _ in mine), default=0))
+            if not rest.ranges:   # can't tell which lemmas the unprinted errors were in: trust none
+                for _, _, key in lemmas.ranges:
+                    failed.setdefault(key, []).append("AnTT stopped printing errors before this lemma")
+                return failed, False
+            lemmas, round_ = rest, round_ + 1
+
     # 1. Probe: what does each contract compute to?
     lemmas = Lemmas(crate_name, checked)
     for f in checked:
@@ -750,15 +833,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         leibniz = unique_leibniz(f, ens, req)
         if leibniz:
             lemmas.add(("unique-leibniz", f.name), leibniz)
-    ok, output, errors, outside = run(lemmas, "check")
-    failed = {}
-    for path, line, block in errors:
-        key = lemmas.key_at(line) if path.endswith("Couplet.antt") else None
-        if key:
-            failed.setdefault(key, []).append(block)
-    proved = {r[2] for r in lemmas.ranges if r[2] not in failed}
-    if outside or output.startswith("TIMEOUT"):
-        proved = set()
+    failed, broken = run_all(lemmas, "check")
+    proved = set() if broken else {r[2] for r in lemmas.ranges if r[2] not in failed}
 
     # 3. Confirm each counterexample, so that LOOSE is checked too.
     candidates = {}
@@ -778,9 +854,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 confirm.add(("confirm", f.name, k), confirm_lemma(f, cex, req, ens, k))
     confirmed = set()
     if confirm.ranges:
-        ok, output, errors, outside = run(confirm, "confirm")
-        bad = {confirm.key_at(line) for path, line, _ in errors if path.endswith("Couplet.antt")}
-        if not outside:
+        bad, broken = run_all(confirm, "confirm")
+        if not broken:
             confirmed = {r[2] for r in confirm.ranges if r[2] not in bad}
 
     # 4. Decide, then rebuild with only the winning proofs: that build has to pass.
@@ -938,7 +1013,9 @@ def accept(fn, reason):
     if not LAST_RUN.exists():
         raise SystemExit("run `couplet check` first")
     last = json.loads(LAST_RUN.read_text())
-    crate_hint, _, name = fn.rpartition(":")
+    # CRATE:NAME uses one colon; NAME itself may hold `::`, as in `inner::half`.
+    single = re.search(r"(?<!:):(?!:)", fn)
+    crate_hint, name = (fn[:single.start()], fn[single.end():]) if single else ("", fn)
     matches = [(r["crate"], e) for r in last for e in r["functions"]
                if e["function"] == name and (not crate_hint or r["crate"].endswith(crate_hint))]
     if not matches:

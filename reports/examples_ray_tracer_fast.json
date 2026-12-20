@@ -8,6 +8,56 @@
       "why": "not checked: result type Vec is not an unsigned integer, usize, bool or a struct of those"
     },
     {
+      "function": "cuts::Hint::of",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "cuts::Hint::around",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "cuts::Hint::join",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "cuts::Hint::area",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "cuts::Cut::best",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "cuts::Cut::is_by_size",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "cuts::Cut::is_left",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "dice::Dice::new",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "dice::Dice::die",
+      "verdict": "unknown",
+      "why": "not checked: result type Die is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "dice::Dice::sphere",
+      "verdict": "unknown",
+      "why": "not checked: result type Sphere is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
       "function": "mean::mean",
       "verdict": "unknown",
       "why": "not checked: result type Color is not an unsigned integer, usize, bool or a struct of those"
@@ -55,6 +105,66 @@
       "function": "numbers::color",
       "verdict": "unknown",
       "why": "not checked: result type Vectors is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "plan::Plan::new",
+      "verdict": "unknown",
+      "why": "not checked: result type Plan is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "prices::Price::is_small",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "prices::Price::uncut",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "prices::Price::both",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "tree::Tree::boxes_at",
+      "verdict": "unknown",
+      "why": "not checked: result type Boxes is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "tree::Tree::box_at",
+      "verdict": "unknown",
+      "why": "not checked: result type Boxes is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "tree::Tree::link_at",
+      "verdict": "unknown",
+      "why": "not checked: parameter &self: self is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "tree::Tree::balls_at",
+      "verdict": "unknown",
+      "why": "not checked: result type Balls is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "tree::Tree::ball_at",
+      "verdict": "unknown",
+      "why": "not checked: result type Balls is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "tree::Tree::number_at",
+      "verdict": "unknown",
+      "why": "not checked: parameter &self: self is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "tree::Tree::add_node",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "tree::Tree::add_row",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
     }
   ],
   "final_build": "passed",

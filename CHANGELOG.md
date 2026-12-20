@@ -13,9 +13,14 @@ One line per release: what Couplet can now check, and what it found.
 - 0.4.0: functions generic over a level (`<level l>`), checked for every level; a new strategy reads an
   ensures of the form "res has every property E has" (a Leibniz equality) as res = E. Found 3 more real
   contracts tight (`levels/hidden::down`, `inherits::same`, `block::keep`); reach 10 → 13 of 154.
-  Not covered: functions generic over a type. Checking them "at u8" isn't possible as asked: their
-  contract takes the type and its trait members as inputs, and u8 doesn't have those traits. They stay DRAFT.
-- 0.5.0: functions in submodule files (`mod tables;` → `tables::length_symbol`). Found 10 more real
-  contracts tight (7 zlib table functions, `counter::count_from_zero`, ray tracer `thrown` and `link`)
-  and `tables::distance_symbol` DRAFT (spec predicate beyond omega); reach 13 → 24, now out of 228
-  functions. Impl-block methods: none qualifies yet (they take self, or return unsupported types).
+  Not covered: functions generic over a type (29). They stay DRAFT. Checking them at u8 would add none
+  today: most are bounded by traits u8 doesn't implement, and the few where u8 meets the bound (e.g.
+  `feeding/sinks::last`, `T: Feed`) or there is no bound take references, closures or futures, which
+  Couplet can't check at any type.
+- 0.5.0: functions in submodule files (`tables::length_symbol`) and by-value `self` methods of plain
+  structs (`Bits::skip`). Found 12 more real contracts tight (7 zlib table functions, zlib `Bits::skip`
+  and `Bits::byte`, `counter::count_from_zero`, ray tracer `thrown` and `link`) and
+  `tables::distance_symbol` DRAFT (spec predicate beyond omega); reach 13 → 26, now out of 339 since
+  submodule and method functions count. Inline `mod x { }` blocks: 21 functions, none qualifies, not
+  read. `&self` methods aren't supported. Fixed: AnTT prints at most 100 errors, and lemmas past that
+  were taken as proved in the check round (the final build caught it); they are now built again.

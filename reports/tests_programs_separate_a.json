@@ -18,6 +18,16 @@
         "omega": "proved",
         "split ⊎ + omega": "no ⊎ to split"
       }
+    },
+    {
+      "function": "Tally::new",
+      "verdict": "unknown",
+      "why": "not checked: result type Tally is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "Tally::count",
+      "verdict": "unknown",
+      "why": "not checked: parameter &self: self is not an unsigned integer, usize, bool or a struct of those"
     }
   ],
   "final_build": "passed",

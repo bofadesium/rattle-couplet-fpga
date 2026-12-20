@@ -8,6 +8,70 @@
       "why": "not checked: result type Result is not an unsigned integer, usize, bool or a struct of those"
     },
     {
+      "function": "bits::Bits::refill",
+      "verdict": "unknown",
+      "why": "not checked: parameter input: &[u8] is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "bits::Bits::fill",
+      "verdict": "unknown",
+      "why": "not checked: parameter input: &[u8] is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "bits::Bits::skip",
+      "contract": "requires: Lift {0, 𝓁} (in_count ≤ in_self.count × suc in_self.count ≤ 64)\nensures: Lift {0, 𝓁} record {word : Path ℕ res_r.word (in_self.word / 2 ^ in_count); count : Path ℕ re…[212 bytes]… res_r.count) (in_self.next * 8 - in_self.count + in_count)}",
+      "hash": "00abe63cf50e9d2b",
+      "verdict": "tight",
+      "strategy": "omega",
+      "existence": "not refuted at 0, 1 and max",
+      "strategies": {
+        "omega": "proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
+    },
+    {
+      "function": "bits::Bits::byte",
+      "contract": "requires: Lift {0, 𝓁} (in_self.count ≤ in_self.next * 8)\nensures: Lift {0, 𝓁} (Path ℕ res_r ((in_self.next * 8 - in_self.count + 7) / 8))",
+      "hash": "b9ec45e564b886fa",
+      "verdict": "tight",
+      "strategy": "omega",
+      "existence": "not refuted at 0, 1 and max",
+      "strategies": {
+        "omega": "proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
+    },
+    {
+      "function": "code::Code::new",
+      "verdict": "unknown",
+      "why": "not checked: no ensures"
+    },
+    {
+      "function": "code::Code::set",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "code::Code::is_whole",
+      "verdict": "unknown",
+      "why": "not checked: parameter &self: self is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "code::Code::is_lone",
+      "verdict": "unknown",
+      "why": "not checked: parameter &self: self is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "code::Code::is_codeless",
+      "verdict": "unknown",
+      "why": "not checked: parameter &self: self is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
+      "function": "code::Code::find",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize, bool or a struct of those"
+    },
+    {
       "function": "output::copy_short",
       "verdict": "unknown",
       "why": "not checked: parameter window: &mut [u8] is not an unsigned integer, usize, bool or a struct of those"
@@ -129,5 +193,5 @@
     }
   ],
   "final_build": "passed",
-  "seconds": 9
+  "seconds": 11
 }

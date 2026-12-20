@@ -41,11 +41,15 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   then omega (grind for bool). Reach 13 of 154: 11 ONE-LINER, 1 COUPLET, 1 DRAFT (`equal_bytes`).
   Type generics stay DRAFT (their contract takes the type and trait members; u8 lacks those traits).
 
-- 0.5.0: submodule files. `module_files` lists the files a `mod x;` line declares; `read_crate` reads
-  each, names functions `tables::length_symbol`; `f.cname` (`tables-length_symbol`) is the contract
-  and lemma name. Contracts still import from `Rattle.CRATE.contracts`. Witnesses patch `f.file`.
-  A submodule function using a struct is skipped (Rattle calls it `tables-Run`; not wired). Reach 24 of
-  228: 21 ONE-LINER, 1 COUPLET, 2 DRAFT. Impl methods: 0 of 237 qualify.
+- 0.5.0: submodule files and methods. `module_files` lists the files a `mod x;` line declares;
+  `read_crate` reads each, names functions `tables::length_symbol`. `read_methods` reads `impl T { }`
+  (not trait impls); a by-value `self` becomes a parameter of type T. `f.cname` is Rattle's contract
+  name: `tables-length_symbol`, `bits-impl-Bits-skip`. Submodule structs are `bits-Bits` in AnTT
+  (`STRUCT_NAMES`). `run_all` rebuilds the lemmas past AnTT's 100-error print limit. `accept` takes
+  names with `::`. Case `cases/modules_weak` (submodule, method, level generic: all COUPLET, witnesses
+  accepted). Reach 26 of 339: 23 ONE-LINER, 1 COUPLET, 2 DRAFT. Not read: inline `mod x { }`, `&self`.
+  Known gap: the probe round still reads one build, so a crate with over 50 checkable functions would
+  lose probes past the 100-error limit and come out DRAFT (no wrong verdict).
 
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
