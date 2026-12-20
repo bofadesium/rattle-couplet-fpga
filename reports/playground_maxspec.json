@@ -6,11 +6,15 @@
       "function": "bigger",
       "contract": "requires: Unit {𝓁}\nensures: Lift {0, 𝓁} (in_x ≤ res_r × in_y ≤ res_r × (Path ℕ res_r in_x ⊎ Path ℕ res_r in_y))",
       "hash": "1cd2edfcecd429e9",
-      "verdict": "TIGHT",
+      "verdict": "tight",
       "strategy": "omega",
-      "existence": "holds: total and verified"
+      "existence": "holds: total and verified",
+      "strategies": {
+        "omega": "proved",
+        "split ⊎ + omega": "proved"
+      }
     }
   ],
   "final_build": "passed",
-  "seconds": 3
+  "seconds": 2
 }

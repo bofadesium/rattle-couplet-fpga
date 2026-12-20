@@ -471,8 +471,12 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     for f in checked:
         probe_lemmas(f, lemmas)
     ok, output, errors, outside = run(lemmas, "probe")
-    if outside or output.startswith("TIMEOUT"):
-        reason = "the crate doesn't build as it is" if outside else "over the 10 minute limit for one crate"
+    # The probes are wrong on purpose, so AnTT must refuse them. A passing build means that this crate's
+    # proofs aren't checked (as with `proved = False`), and then no lemma would mean anything.
+    if outside or output.startswith("TIMEOUT") or ok:
+        reason = ("the crate doesn't build as it is" if outside else
+                  "over the 10 minute limit for one crate" if not ok else
+                  "its proofs aren't checked (the deliberately wrong probes passed)")
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": reason}
         report["functions"] = list(results.values())
