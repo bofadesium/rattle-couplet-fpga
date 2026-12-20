@@ -53,8 +53,11 @@ The report is sorted worst first, in that order.
 ## What it found
 
 On Rattle's own tests and examples (see [reports/MILESTONE6.md](reports/MILESTONE6.md)), 26 of 339 public
-functions are in reach today. 23 are ONE-LINER, among them 10 zlib functions. One real test contract is
-loose: `tests/programs/by_hand/clauses::small` promises only `result < 5`. Two are DRAFT.
+functions are in reach today. 23 are ONE-LINER, among them 10 zlib functions. Two are loose:
+`tests/programs/by_hand/clauses::small` promises only `result < 5`, and zlib's `equal_bytes` says the first
+`result` bytes are equal but not that `result` is the largest such count (at a=0, b=256 both 0 and 1
+pass). One is DRAFT. A dogfood run on a full adder and a 4-bit adder is in
+[reports/DOGFOOD.md](reports/DOGFOOD.md).
 
 ## Install
 
@@ -114,10 +117,28 @@ tries to prove uniqueness by `omega`, by splitting each `⊎` with `omega` in ea
 come from `omega`'s failed attempts or sample inputs. Each is confirmed by its own lemma before it counts.
 A final build with only the winning proofs must pass, or every verdict in that crate becomes DRAFT.
 
+## Proof attempts for DRAFT
+
+When every strategy fails, Couplet tries the proof attempts in `attempts/<crate>/<contract name>.toml`,
+at most 3 per function. An attempt is either a proof body for Couplet's own uniqueness statement, or a
+counterexample that Couplet's own confirm lemma checks, so an attempt can't change what is proved. Words
+like `unproved` or `axiom`, and imports other than plain `from .. use ..` lines, are refused before
+building. Every attempt and AnTT's answer goes to `reports/attempts.log`. An accepted attempt counts
+only if the final build passes. The attempts so far were written by hand by Claude; no model API is called.
+
+```toml
+[[attempt]]
+author = "who wrote it"
+kind = "counterexample"          # or leave kind out and give: body = "grind (hr, hs)"
+inputs = { a = 0, b = 256 }
+r = 1
+s = 0
+```
+
 ## Honest limits
 
-- DRAFT functions need a proof by hand. Contracts that use a spec function `omega` can't unfold, such as
-  zlib's `equal_bytes`, stay DRAFT.
+- DRAFT functions need a proof by hand, given as an attempt. zlib's `tables::distance_symbol` is DRAFT:
+  its contract uses a table lookup that no strategy or attempt has unfolded yet.
 - Only pure functions with the types above are covered. References, slices, `&self`, `Option`, `Result`,
   floats and type generics are not, yet.
 - A crate with more than about 50 checkable functions may come out DRAFT, because AnTT prints at most 100

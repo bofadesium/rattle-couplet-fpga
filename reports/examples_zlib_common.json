@@ -127,10 +127,11 @@
       "contract": "requires: Lift {0, 𝓁} (1 ≤ in_distance × in_distance ≤ 32768)\nensures: Lift {0, 𝓁} record {bound : res_r ≤ 29; holds : distance_base res_r ≤ in_distance × suc in_distance ≤ distance_base res_r + 2 ^ distance_extra res_r}",
       "hash": "d021e117e4ddec63",
       "verdict": "unknown",
-      "why": "omega found no proof, and no counterexample it printed held up",
+      "why": "omega found no proof, and no counterexample it printed held up; 3 proof attempts refused (see the attempt log)",
       "strategies": {
         "omega": "not proved",
-        "split ⊎ + omega": "no ⊎ to split"
+        "split ⊎ + omega": "no ⊎ to split",
+        "proof attempts": "0 of 3 accepted"
       }
     },
     {
@@ -193,5 +194,5 @@
     }
   ],
   "final_build": "passed",
-  "seconds": 11
+  "seconds": 14
 }

@@ -10,6 +10,6 @@
   bazel-bin/library/std/std.typing
   bazel-bin/playground/couplet/work/tests_programs_by_hand_clauses__witness_small_r/clauses.tests.theorem
   bazel-bin/playground/couplet/work/tests_programs_by_hand_clauses__witness_small_r/clauses.typing
-INFO: Elapsed time: 0.090s, Critical Path: 0.00s
+INFO: Elapsed time: 0.124s, Critical Path: 0.00s
 INFO: 1 process: 8 action cache hit, 1 internal.
 INFO: Build completed successfully, 1 total action

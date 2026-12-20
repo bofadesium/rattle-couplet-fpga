@@ -17,6 +17,11 @@
 `Bits::skip` and `Bits::byte`, `counter::counters::count_from_zero`, and ray tracer `net::thrown` and
 `node::link`.
 
+| 0.6.0 | 26 of 339 | no new reach; proof attempts settle zlib `equal_bytes` as COUPLET |
+
+0.6.0 results (`reports/release-0.6.log`): 23 ONE-LINER, 2 COUPLET (`clauses::small`, zlib `equal_bytes`),
+1 DRAFT (`tables::distance_symbol`, 3 attempts refused; see `reports/attempts.log`).
+
 Not read: inline `mod x { }` blocks (21 functions, none would qualify) and `&self` methods.
 
 After 0.5.0 the rest are: 165 another result type, 60 another parameter type (including `&self`),

@@ -61,12 +61,18 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   `bool`, specs `bit`, `nibble`, `sum4`). Log in `reports/DOGFOOD.md`. `searched_counterexamples` now
   tries struct results that differ in one field when the struct has a bool.
 
+- 0.6.0: proof attempts. `load_attempts`/`attempt_lemma`/`log_attempt`; round 3b builds the attempts of
+  still-undecided functions (`run_all`, label "attempt"), and the final build keeps an accepted one.
+  `COUPLET_ATTEMPTS` and `COUPLET_ATTEMPT_LOG` override the paths (used for tests). Tested: banned word
+  and bad import refused before building, a 4th attempt ignored, a wrong counterexample refused by AnTT.
+  `run_all` now treats an error outside every lemma (a bad import) as a broken round.
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
-- Next step: 0.6 prover fallback (attempts written by Claude, checked by AnTT; no external API without OK).
+- Next step: none planned. Ideas: `&self` methods, a table-unfolding strategy for distance_symbol, an attempts test in test_cli.sh.
 - Plan (owner, 2026-12-20): 0.4 generics at
   u8 (done for level generics), 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
   (ask before any API). Later, ask first: community libraries. README after that.

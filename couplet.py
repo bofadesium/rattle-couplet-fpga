@@ -25,6 +25,9 @@ ROOT = HERE.parent.parent                         # the rattle/ Bazel module
 WORK = HERE / "work"                              # copies of crates; safe to delete
 EVIDENCE = HERE / "evidence"                      # witness implementations for LOOSE
 REPORTS = HERE / "reports"
+ATTEMPTS = Path(os.environ.get("COUPLET_ATTEMPTS", HERE / "attempts"))                     # proof attempts for DRAFT functions, one TOML per function
+ATTEMPT_LOG = Path(os.environ.get("COUPLET_ATTEMPT_LOG", HERE / "reports" / "attempts.log"))  # every attempt and AnTT's answer, one JSON line each
+ATTEMPT_LIMIT = 3                                # tries per function, then give up
 LEDGER = Path(os.environ.get("COUPLET_LEDGER", HERE / "couplet.ledger.json"))   # tests point it elsewhere
 LAST_RUN = WORK / "last_run.json"
 
@@ -376,11 +379,12 @@ from Rattle.{crate}.contracts use {names}
 class Lemmas:
     """Builds Couplet.antt, remembering which lines belong to which lemma."""
 
-    def __init__(self, crate, functions):
+    def __init__(self, crate, functions, imports=()):
         names = ", ".join(f"{f.cname}-ensures, {f.cname}-requires" for f in functions)
         used = sorted({Ty(t).antt for f in functions for t in [f.ret] + [t for _, t in f.params] if t in STRUCTS})
         types = f"from Rattle.{crate}.types use {', '.join(used)}\n" if used else ""
-        self.text = HEADER.format(crate=crate, names=names, types=types)
+        self.text = HEADER.format(crate=crate, names=names, types=types) + "".join(i + "\n" for i in imports)
+        self.imports = tuple(imports)
         self.ranges = []  # (first line, last line, key)
         self.texts = {}   # key: the lemma's text
         self.crate, self.functions = crate, functions
@@ -393,7 +397,7 @@ class Lemmas:
 
     def after(self, line):
         """A new file with only the lemmas that start after this line."""
-        rest = Lemmas(self.crate, self.functions)
+        rest = Lemmas(self.crate, self.functions, self.imports)
         for first, _, key in self.ranges:
             if first > line:
                 rest.add(key, self.texts[key])
@@ -776,6 +780,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             if outside or output.startswith("TIMEOUT"):
                 return failed, True
             mine = [(line, block) for path, line, block in errors if path.endswith("Couplet.antt")]
+            if any(lemmas.key_at(line) is None for line, _ in mine):
+                return failed, True   # an error outside every lemma (an import): no lemma was checked
             for line, block in mine:
                 key = lemmas.key_at(line)
                 if key:
@@ -871,8 +877,42 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         if not broken:
             confirmed = {r[2] for r in confirm.ranges if r[2] not in bad}
 
+    # 3b. Proof attempts, for what is still undecided. Only AnTT's answer counts.
+    attempts, attempt_cex, accepted = {}, {}, set()
+    undecided = [f for f in checked
+                 if not any((kind, f.name) in proved for kind in ("vacuous", "unique", "unique-split", "unique-grind", "unique-leibniz"))
+                 and not any(k[0] == "impossible" and k[1] == f.name for k in proved)
+                 and not any(k[1] == f.name for k in confirmed)]
+    for f in undecided:
+        for n, a in enumerate(load_attempts(crate_dir, f), 1):
+            if a["refused_before_build"]:
+                log_attempt(crate_dir, f, n, a, "refused before building: " + a["refused_before_build"])
+                continue
+            attempts[(f, n)] = a
+    imports = sorted({i for a in attempts.values() for i in a.get("imports", [])})
+    if attempts:
+        trial = Lemmas(crate_name, checked, imports)
+        for (f, n), a in attempts.items():
+            req, ens, _ = shapes[f.name]
+            text, cex = attempt_lemma(f, a, n, req, ens)
+            trial.add(("attempt", f.name, n), text)
+            if cex:
+                attempt_cex[(f.name, n)] = cex
+        bad, broken = run_all(trial, "attempt")
+        for (f, n), a in attempts.items():
+            key = ("attempt", f.name, n)
+            if broken:
+                result = "not checked: the attempt build broke"
+            elif key in bad:
+                result = "refused by AnTT: " + bad[key][0].split("\n")[0][:200]
+            else:
+                result = "accepted by AnTT (still needs the final build)"
+                accepted.add(key)
+            log_attempt(crate_dir, f, n, a, result)
+        attempt_texts = trial.texts
+
     # 4. Decide, then rebuild with only the winning proofs: that build has to pass.
-    final = Lemmas(crate_name, checked)
+    final = Lemmas(crate_name, checked, imports)
     keep = {}
     for f in checked:
         req, ens, shape = shapes[f.name]
@@ -899,6 +939,15 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         elif ("unique-leibniz", f.name) in proved:
             entry.update(verdict="tight", strategy="Leibniz equality + " + ("grind" if uses_bool(f) else "omega"))
             keep[f.name] = [("unique-leibniz", f.name)]
+        elif any(k[1] == f.name for k in accepted):
+            key = sorted(k for k in accepted if k[1] == f.name)[0]
+            a = attempts[(f, key[2])]
+            if (f.name, key[2]) in attempt_cex:
+                entry.update(verdict="loose", counterexample=attempt_cex[(f.name, key[2])],
+                             strategy=f"counterexample from proof attempt {key[2]} ({a.get('author', '?')}), confirmed by AnTT")
+            else:
+                entry.update(verdict="tight", strategy=f"proof attempt {key[2]} ({a.get('author', '?')}), checked by AnTT")
+            keep[f.name] = [key]
         else:
             done = sorted(k for k in confirmed if k[1] == f.name)
             if done:
@@ -908,7 +957,11 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                              counterexample=cex)
                 keep[f.name] = [done[0]]
             else:
-                entry.update(verdict="unknown", why=unknown_reason(failed, f))
+                why = unknown_reason(failed, f)
+                tried = [n for (g, n) in attempts if g is f]
+                if tried:
+                    why += f"; {len(tried)} proof attempt{'s' if len(tried) > 1 else ''} refused (see the attempt log)"
+                entry.update(verdict="unknown", why=why)
                 keep[f.name] = []
         if entry["verdict"] in ("tight", "loose"):
             entry["existence"] = "holds: total and verified" if f.total else "not refuted at 0, 1 and max"
@@ -916,6 +969,9 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             "omega": "proved" if ("unique", f.name) in proved else "not proved",
             "split ⊎ + omega": ("proved" if ("unique-split", f.name) in proved else "not proved")
             if has_or(shape) else "no ⊎ to split"}
+        tried = [n for (g, n) in attempts if g is f]
+        if tried:
+            entry["strategies"]["proof attempts"] = f"{sum(('attempt', f.name, n) in accepted for n in tried)} of {len(tried)} accepted"
         if uses_bool(f):
             entry["strategies"]["grind (for bool)"] = "proved" if ("unique-grind", f.name) in proved else "not proved"
         results[f.name] = entry
@@ -938,8 +994,15 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 final.add(key, unique_leibniz(f, ens, req))
             elif kind == "confirm":
                 final.add(key, confirm_lemma(f, candidates[f.name][key[2]], req, ens, key[2]))
+            elif kind == "attempt":
+                final.add(key, attempt_texts[key])
     ok, output, errors, outside = run(final, "final")
     report["final_build"] = "passed" if ok else "FAILED"
+    for f in checked:
+        for key in keep[f.name]:
+            if key[0] == "attempt":
+                log_attempt(crate_dir, f, key[2], attempts[(f, key[2])],
+                            "final build passed: verdict stands" if ok else "final build FAILED: verdict dropped")
     if not ok:
         why = ("over the 10 minute limit for one crate" if output.startswith("TIMEOUT")
                else "the final build of the winning proofs failed")
@@ -966,6 +1029,49 @@ def unknown_reason(failed, f):
     if blocks:
         return "AnTT refused the lemma: " + blocks[0].split("\n")[0][:120]
     return "no strategy applied"
+
+
+# ---------------------------------------------------------------- proof attempts for DRAFT
+
+BANNED = ("unproved", "axiom", "postulate", "proved = False", "believe", "sorry", "trust_me")
+
+
+def load_attempts(crate_dir, f):
+    """The attempts written for this function, in attempts/<crate>/<contract name>.toml: at most
+    ATTEMPT_LIMIT. Each is a body for Couplet's own uniqueness statement, or a counterexample that
+    Couplet's own confirm lemma checks. An attempt can't change what is being proved."""
+    import tomllib
+    path = ATTEMPTS / re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir))) / f"{f.cname}.toml"
+    if not path.exists():
+        return []
+    found = []
+    for a in tomllib.loads(path.read_text()).get("attempt", [])[:ATTEMPT_LIMIT]:
+        text = " ".join(str(a.get(k, "")) for k in ("body", "unfolding")) + " ".join(a.get("imports", []))
+        bad = [w for w in BANNED if w in text]
+        imports_ok = all(re.fullmatch(r"from [A-Za-z0-9_.]+ use [^\n]+", i) for i in a.get("imports", []))
+        a["refused_before_build"] = (f"uses {bad[0]}" if bad else None) or (None if imports_ok else "an import isn't a plain `from .. use ..` line")
+        found.append(a)
+    return found
+
+
+def attempt_lemma(f, a, n, req, ens):
+    if a.get("kind") == "counterexample":
+        def value(v):
+            return {k: value(x) for k, x in v.items()} if isinstance(v, dict) else ("true" if v is True else "false" if v is False else v)
+        cex = {"inputs": value(a["inputs"]), "r": value(a["r"]), "s": value(a["s"])}
+        return confirm_lemma(f, cex, req, ens, f"-attempt{n}"), cex
+    head, _, _ = unique_head(f, f"attempt{n}", req)
+    statement, clause = head.split("\n", 1)
+    unfolding = f"\nunfolding {a['unfolding']}" if a.get("unfolding") else ""
+    return f"{statement}{unfolding}\n{clause}{a['body'].strip()}", None
+
+
+def log_attempt(crate_dir, f, n, a, result):
+    ATTEMPT_LOG.parent.mkdir(exist_ok=True)
+    with ATTEMPT_LOG.open("a") as out:
+        out.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M"), "crate": str(module_path(crate_dir)),
+                              "function": f.name, "attempt": n, "kind": a.get("kind", "unique"),
+                              "author": a.get("author", "?"), "result": result}, ensure_ascii=False) + "\n")
 
 
 # ---------------------------------------------------------------- witnesses for LOOSE
@@ -1049,7 +1155,7 @@ def accept(fn, reason):
 
 # ---------------------------------------------------------------- output
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 # plain key: (poetic name, plain name, default color). Listed worst first, the order of the report.
 VERDICTS = {

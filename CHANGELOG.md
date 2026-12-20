@@ -27,3 +27,7 @@ One line per release: what Couplet can now check, and what it found.
 - 0.5.1: counterexamples for results that are structs with bool fields (results differing in one field,
   each confirmed by a lemma). Found in the adder dogfood (`reports/DOGFOOD.md`): both loose first
   contracts (full adder, 4-bit adder) COUPLET, both tightened ones ONE-LINER.
+- 0.6.0: proof attempts for DRAFT (`attempts/`, at most 3 per function, every one logged in
+  `reports/attempts.log`, counted only if the final build passes). Found zlib `equal_bytes` loose: at
+  a=0, b=256 both 0 and 1 pass, confirmed by AnTT and by two bodies Rattle verified. `tables::distance_symbol`
+  stays DRAFT after 3 refused attempts. Real results: 23 ONE-LINER, 2 COUPLET, 1 DRAFT.

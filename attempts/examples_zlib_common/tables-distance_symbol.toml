@@ -1,0 +1,18 @@
+# Proof attempts for zlib's tables::distance_symbol: each distance has one symbol, because the ranges
+# [distance_base s, distance_base s + 2 ^ distance_extra s) don't overlap.
+
+[[attempt]]
+author = "Claude (Opus 5.5), by hand"
+body = "grind (rg_distance_0, rgr0, rgs0, hq, hr, hs)"
+
+[[attempt]]
+author = "Claude (Opus 5.5), by hand"
+imports = ["from Rattle.format.specs.Tables use distance_base, distance_extra, distance_bases, distance_extras"]
+unfolding = "distance_base distance_extra distance_bases distance_extras"
+body = "grind (rg_distance_0, rgr0, rgs0, hq, hr, hs)"
+
+[[attempt]]
+author = "Claude (Opus 5.5), by hand, following attempt 2's refusal"
+imports = ["from Rattle.format.specs.Tables use distance_base, distance_extra, distance_bases, distance_extras"]
+unfolding = "distance_base distance_extra distance_bases distance_extras"
+body = "grind only (rgr0, rgs0, hr, hs)"

@@ -46,11 +46,25 @@
       "function": "equal_bytes",
       "contract": "requires: Lift {0, 𝓁} (Path ℕ in_a in_b → ⊥)\nensures: Lift {0, 𝓁} record {few : suc res_r ≤ 8; equal : Path (List ℕ) (take res_r (in_a % 256 ∷ in…[522 bytes]…_b / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ∷ []))}",
       "hash": "80c319caaa95f8ee",
-      "verdict": "unknown",
-      "why": "omega found no proof, and no counterexample it printed held up",
+      "verdict": "loose",
+      "counterexample": {
+        "inputs": {
+          "a": 0,
+          "b": 256
+        },
+        "r": 1,
+        "s": 0
+      },
+      "strategy": "counterexample from proof attempt 1 (Claude (Opus 5.5), by hand), confirmed by AnTT",
+      "existence": "not refuted at 0, 1 and max",
       "strategies": {
         "omega": "not proved",
-        "split ⊎ + omega": "no ⊎ to split"
+        "split ⊎ + omega": "no ⊎ to split",
+        "proof attempts": "1 of 1 accepted"
+      },
+      "witness": {
+        "1": "accepted",
+        "0": "accepted"
       }
     },
     {
