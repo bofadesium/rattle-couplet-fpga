@@ -64,7 +64,7 @@ Couplet runs on top of a built Rattle checkout. Building Rattle takes hours the 
 ```
 git clone https://github.com/anthropics/rattle
 cd rattle/rattle/playground
-git clone <this repository> couplet
+git clone https://github.com/notrabbits/rattle-couplet couplet
 cd couplet
 ./couplet --version
 ```
