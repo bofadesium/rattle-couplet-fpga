@@ -5,7 +5,7 @@
     {
       "function": "halves",
       "verdict": "unknown",
-      "why": "not checked: result type None is not an unsigned integer (u8 to u64)"
+      "why": "not checked: result type None is not an unsigned integer, usize or bool"
     },
     {
       "function": "below",
@@ -27,6 +27,10 @@
       "strategies": {
         "omega": "not proved",
         "split ⊎ + omega": "no ⊎ to split"
+      },
+      "witness": {
+        "1": "accepted",
+        "0": "accepted"
       }
     },
     {
@@ -42,7 +46,7 @@
     {
       "function": "greet",
       "verdict": "unknown",
-      "why": "not checked: result type Result is not an unsigned integer (u8 to u64)"
+      "why": "not checked: result type Result is not an unsigned integer, usize or bool"
     },
     {
       "function": "quiet",
@@ -70,5 +74,5 @@
     }
   ],
   "final_build": "passed",
-  "seconds": 5
+  "seconds": 6
 }

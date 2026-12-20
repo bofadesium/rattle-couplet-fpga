@@ -25,11 +25,14 @@ ROOT = HERE.parent.parent                         # the rattle/ Bazel module
 WORK = HERE / "work"                              # copies of crates; safe to delete
 EVIDENCE = HERE / "evidence"                      # witness implementations for LOOSE
 REPORTS = HERE / "reports"
-LEDGER = HERE / "couplet.ledger.json"
+LEDGER = Path(os.environ.get("COUPLET_LEDGER", HERE / "couplet.ledger.json"))   # tests point it elsewhere
 LAST_RUN = WORK / "last_run.json"
 
 # Unsigned integer types and their width in bits. A clause sees them as ℕ below 2^bits.
-WIDTHS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
+# usize is 64 bits on x86-64, but a crate without `#![targets("x86_64-linux")]` must also hold at 32 bits.
+# A uniqueness proof below 2^64 covers both; a counterexample must stay below 2^32 to be real on both.
+WIDTHS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
+SUPPORTED = set(WIDTHS) | {"bool"}
 CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
 BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
 
@@ -155,12 +158,12 @@ def read_one(text, m):
         fn.skip = "generic function"
     elif not fn.has_ensures:
         fn.skip = "no ensures"
-    elif ret not in WIDTHS:
-        fn.skip = f"result type {ret} is not an unsigned integer (u8 to u64)"
+    elif ret not in SUPPORTED:
+        fn.skip = f"result type {ret} is not an unsigned integer, usize or bool"
     else:
         for pname, ptype in params:
-            if ptype not in WIDTHS:
-                fn.skip = f"parameter {pname}: {ptype} is not an unsigned integer (u8 to u64)"
+            if ptype not in SUPPORTED:
+                fn.skip = f"parameter {pname}: {ptype} is not an unsigned integer, usize or bool"
                 break
     end = matching_close(text, body_open, "{", "}") + 1 if body_open is not None else len(text)
     return fn, end
@@ -208,7 +211,9 @@ def bazel_build(copy, target, timeout=CRATE_LIMIT):
     label = f"//{module_path(copy)}:{target}"
     start = time.time()
     try:
-        run = subprocess.run(["bazel", "build", label], cwd=ROOT, capture_output=True,
+        # A copy lives in playground/, so targets that are visible only to the crate's own folder would
+        # refuse it. Turning the visibility check off changes no file and no code that gets built.
+        run = subprocess.run(["bazel", "build", "--check_visibility=false", label], cwd=ROOT, capture_output=True,
                              text=True, timeout=max(timeout, 1))
         output, ok = run.stdout + run.stderr, run.returncode == 0
     except subprocess.TimeoutExpired as e:
@@ -233,7 +238,7 @@ def errors_by_line(output, file_name):
 HEADER = """from RattleGenerated.Prelude use ThisTarget
 mod Couplet ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use inl, inr, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, false, inl, inr, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌, ◌⊎◌
 from RattleDescriptions.Calls use ThisCall
 from RattleOwnership.Formula.Forms use Trivial
 from Rattle.{crate}.contracts use {names}
@@ -260,57 +265,93 @@ class Lemmas:
         return None
 
 
-def binders(f):
-    """The lemma's names for the inputs, prefixed so they can't clash with ours."""
-    return [f"in_{p}" for p, _ in f.params]
+class Ty:
+    """How a Rust type looks to AnTT: u8..u64 are ℕ below 2^bits, and bool is Bool."""
+
+    def __init__(self, rust):
+        self.rust = rust
+        self.bound = 2 ** WIDTHS[rust] if rust in WIDTHS else None
+        self.antt = "Bool" if rust == "bool" else "ℕ"
+
+    def range(self, name):
+        return f"{name} < {self.bound}" if self.bound else None
+
+    def real_range(self, name):
+        """For a counterexample: a usize value must fit 32 bits too."""
+        return f"{name} < {2 ** 32}" if self.rust == "usize" else self.range(name)
+
+    def samples(self):
+        top = 2 ** 32 - 1 if self.rust == "usize" else (self.bound or 0) - 1
+        return [0, 1, top] if self.bound else ["false", "true"]
+
+    def differ(self, r, s):
+        """A statement that r and s differ, and a term that proves it."""
+        if self.bound:
+            return f"◌≢◌ {{A = ℕ}} {r} {s}", "λ e. absurd (omega e)"
+        return f"◌≢◌ {{A = Bool}} {r} {s}", "λ e. grind (e)"
 
 
-def ranges(f, names):
-    return [f"{n} < {2 ** WIDTHS[t]}" for n, (_, t) in zip(names, f.params)]
+def ctx():
+    return "(ct : Trivial {𝓁}) (cc : ThisCall)"
 
 
-def common(f):
-    ins = binders(f)
-    return ins, " ".join(ins), f"(ct : Trivial {{𝓁}}) (cc : ThisCall)"
+def inputs(f):
+    """Binders, argument names, and named range facts for the inputs."""
+    names = [f"in_{p}" for p, _ in f.params]
+    binds = "".join(f"(in_{p} : {Ty(t).antt}) " for p, t in f.params)
+    facts = [(f"rg_{p}", Ty(t).range(f"in_{p}")) for p, t in f.params if Ty(t).range(f"in_{p}")]
+    return names, " ".join(names), binds, facts
 
 
 def probe_lemmas(f, lemmas):
-    ins, args, ctx = common(f)
+    _, args, binds, _ = inputs(f)
+    rt = Ty(f.ret).antt
     lemmas.add(("probe-ens", f.name),
-               f"couplet-probe-ens-{f.name} {{𝓁}} : {ctx} ({' '.join(ins + ['res_r'])} : ℕ) → "
+               f"couplet-probe-ens-{f.name} {{𝓁}} : {ctx()} {binds}(res_r : {rt}) → "
                f"{f.name}-ensures ct cc {args} res_r → ⊥\n"
                f"couplet-probe-ens-{f.name} ct cc {args} res_r h = h")
     lemmas.add(("probe-req", f.name),
-               f"couplet-probe-req-{f.name} {{𝓁}} : {ctx} {'(' + ' '.join(ins) + ' : ℕ)' if ins else ''} → "
+               f"couplet-probe-req-{f.name} {{𝓁}} : {ctx()} {binds}→ "
                f"{f.name}-requires ct cc {args} → ⊥\n"
                f"couplet-probe-req-{f.name} ct cc {args} h = h")
 
 
 def vacuous_lemma(f):
-    ins, args, ctx = common(f)
-    hyps = " → ".join(ranges(f, ins) + [f"{f.name}-requires ct cc {args}"])
-    names = [f"rg{i}" for i in range(len(ins))] + ["hq"]
-    group = f"({' '.join(ins)} : ℕ) → " if ins else ""
-    return (f"pub couplet-vacuous-{f.name} {{𝓁}} : {ctx} {group}{hyps} → ⊥\n"
-            f"couplet-vacuous-{f.name} ct cc {args} {' '.join(names)} = omega ({', '.join(names)})")
+    _, args, binds, facts = inputs(f)
+    hyps = [h for _, h in facts] + [f"{f.name}-requires ct cc {args}"]
+    names = [n for n, _ in facts] + ["hq"]
+    tactic = "grind" if uses_bool(f) else "omega"
+    return (f"pub couplet-vacuous-{f.name} {{𝓁}} : {ctx()} {binds}→ {' → '.join(hyps)} → ⊥\n"
+            f"couplet-vacuous-{f.name} ct cc {args} {' '.join(names)} = {tactic} ({', '.join(names)})")
+
+
+def uses_bool(f):
+    return f.ret == "bool" or any(t == "bool" for _, t in f.params)
 
 
 def unique_head(f, suffix, req):
-    ins, args, ctx = common(f)
-    rb = 2 ** WIDTHS[f.ret]
-    hyps = ranges(f, ins) + [f"res_r < {rb}", f"res_s < {rb}", f"{f.name}-requires ct cc {args}",
-                             f"{f.name}-ensures ct cc {args} res_r", f"{f.name}-ensures ct cc {args} res_s"]
-    names = [f"rg{i}" for i in range(len(ins))] + ["rgr", "rgs", "hq", "hr", "hs"]
-    facts = [n for n in names if not (n == "hq" and req.startswith("Unit"))]   # omega refuses a Unit
-    head = (f"pub couplet-{suffix}-{f.name} {{𝓁}} : {ctx} ({' '.join(ins + ['res_r', 'res_s'])} : ℕ) → "
-            f"{' → '.join(hyps)} → res_r ≡ res_s\n"
+    _, args, binds, facts = inputs(f)
+    rt = Ty(f.ret)
+    hyps = facts + [(n, rt.range(v)) for n, v in [("rgr", "res_r"), ("rgs", "res_s")] if rt.range(v)]
+    hyps += [("hq", f"{f.name}-requires ct cc {args}"), ("hr", f"{f.name}-ensures ct cc {args} res_r"),
+             ("hs", f"{f.name}-ensures ct cc {args} res_s")]
+    names = [n for n, _ in hyps]
+    used = [n for n in names if not (n == "hq" and req.startswith("Unit"))]   # omega refuses a Unit
+    head = (f"pub couplet-{suffix}-{f.name} {{𝓁}} : {ctx()} {binds}(res_r res_s : {rt.antt}) → "
+            f"{' → '.join(h for _, h in hyps)} → res_r ≡ res_s\n"
             f"couplet-{suffix}-{f.name} ct cc {args} res_r res_s {' '.join(names)} = ")
-    return head, facts
+    return head, used
 
 
 def unique_omega(f, req):
     head, names = unique_head(f, "unique", req)
     return head + f"omega ({', '.join(names)})"
+
+
+def unique_grind(f, req):
+    """Only for functions with a bool: omega doesn't reason about Bool, and grind does."""
+    head, names = unique_head(f, "unique-grind", req)
+    return head + f"grind ({', '.join(names)})"
 
 
 def unique_split(f, shape, req, limit=64):
@@ -398,41 +439,54 @@ def computed_types(output, lemmas, file_name):
 
 def counterexample(block, f):
     m = re.search(r"at ((?:`[^`]+` = \d+(?:, )?)+)", block)
-    if not m:
+    if not m or Ty(f.ret).antt != "ℕ":
         return None
     values = dict(re.findall(r"`([^`]+)` = (\d+)", m.group(1)))
-    inputs = {p: int(values.get(f"in_{p}", 0)) for p, _ in f.params}
+    found = {p: (int(values.get(f"in_{p}", 0)) if Ty(t).bound else "false") for p, t in f.params}
     if "res_r" not in values and "res_s" not in values:
         return None
-    return {"inputs": inputs, "r": int(values.get("res_r", 0)), "s": int(values.get("res_s", 0))}
+    return {"inputs": found, "r": int(values.get("res_r", 0)), "s": int(values.get("res_s", 0))}
+
+
+def searched_counterexamples(f, limit=27):
+    """For a bool result, the only possible pair is true and false: try them at sample inputs."""
+    if f.ret != "bool":
+        return []
+    return [{"inputs": c, "r": "true", "s": "false"} for c in candidate_inputs(f, limit)]
 
 
 def confirm_lemma(f, cex, req_text, ens_text, tag):
     """AnTT checks that this input meets requires, and that both results meet ensures."""
     args = " ".join(str(cex["inputs"][p]) for p, _ in f.params)
-    rb = 2 ** WIDTHS[f.ret]
-    r, s = cex["r"], cex["s"]
-    parts = [(f"{v} < {2 ** WIDTHS[t]}", "omega") for (p, t) in f.params for v in [cex["inputs"][p]]]
-    parts += [(f"{r} < {rb}", "omega"), (f"{s} < {rb}", "omega"), (f"◌≢◌ {{A = ℕ}} {r} {s}", "λ e. absurd (omega e)"),
+    rt, r, s = Ty(f.ret), cex["r"], cex["s"]
+    parts = [(Ty(t).real_range(str(cex["inputs"][p])), "omega") for p, t in f.params if Ty(t).bound]
+    parts += [(rt.real_range(str(v)), "omega") for v in (r, s) if rt.bound]
+    parts += [rt.differ(r, s),
               (f"{f.name}-requires ct cc {args}", proof_of(req_text)),
               (f"{f.name}-ensures ct cc {args} {r}", proof_of(ens_text)),
               (f"{f.name}-ensures ct cc {args} {s}", proof_of(ens_text))]
-    return (f"pub couplet-confirm{tag}-{f.name} {{𝓁}} : (ct : Trivial {{𝓁}}) (cc : ThisCall) → "
+    return (f"pub couplet-confirm{tag}-{f.name} {{𝓁}} : {ctx()} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
             f"couplet-confirm{tag}-{f.name} ct cc = ({', '.join(q for _, q in parts)})")
 
 
-def impossible_lemma(f, inputs, req_text, tag):
+def impossible_lemma(f, at, req_text, tag):
     """At this input, requires holds and no result meets ensures."""
-    args = " ".join(str(inputs[p]) for p, _ in f.params)
-    rb = 2 ** WIDTHS[f.ret]
-    return (f"pub couplet-impossible{tag}-{f.name} {{𝓁}} : (ct : Trivial {{𝓁}}) (cc : ThisCall) → "
-            f"({f.name}-requires ct cc {args}) × ((res_r : ℕ) → res_r < {rb} → {f.name}-ensures ct cc {args} res_r → ⊥)\n"
-            f"couplet-impossible{tag}-{f.name} ct cc = ({proof_of(req_text)}, λ res_r rgr hr. omega (rgr, hr))")
+    args = " ".join(str(at[p]) for p, _ in f.params)
+    rt = Ty(f.ret)
+    if rt.bound:
+        no_result = f"(res_r : ℕ) → {rt.range('res_r')} → {f.name}-ensures ct cc {args} res_r → ⊥"
+        proof = "λ res_r rgr hr. omega (rgr, hr)"
+    else:
+        no_result = f"(res_r : Bool) → {f.name}-ensures ct cc {args} res_r → ⊥"
+        proof = "λ res_r hr. grind (hr)"
+    return (f"pub couplet-impossible{tag}-{f.name} {{𝓁}} : {ctx()} → "
+            f"({f.name}-requires ct cc {args}) × ({no_result})\n"
+            f"couplet-impossible{tag}-{f.name} ct cc = ({proof_of(req_text)}, {proof})")
 
 
 def candidate_inputs(f, limit=27):
-    choices = [[0, 1, 2 ** WIDTHS[t] - 1] for _, t in f.params]
+    choices = [Ty(t).samples() for _, t in f.params]
     return [dict(zip([p for p, _ in f.params], combo)) for combo in itertools.islice(itertools.product(*choices), limit)]
 
 
@@ -483,6 +537,16 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         report["log"] = str(copy / "couplet-probe.log")
         return report
     types = computed_types(output, lemmas, "Couplet.antt")
+    unread = [f for f in checked if ("probe-ens", f.name) not in types or ("probe-req", f.name) not in types]
+    if unread:
+        # Every probe is wrong on purpose. One that AnTT never answered means the copy didn't get that far.
+        first = next((line for line in output.splitlines() if line.startswith("ERROR")), "no AnTT answer")
+        for f in checked:
+            results[f.name] = {"function": f.name, "verdict": "unknown",
+                               "why": "the copy doesn't build: " + first[:160]}
+        report["functions"] = list(results.values())
+        report["log"] = str(copy / "couplet-probe.log")
+        return report
     shapes, contract_text = {}, {}
     for f in checked:
         # No refusal at all means the type is ⊥ already. A refusal we can't read leaves it unknown.
@@ -504,6 +568,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         split = unique_split(f, shape, req)
         if split:
             lemmas.add(("unique-split", f.name), split)
+        if uses_bool(f):
+            lemmas.add(("unique-grind", f.name), unique_grind(f, req))
     ok, output, errors, outside = run(lemmas, "check")
     failed = {}
     for path, line, block in errors:
@@ -523,11 +589,11 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 cex = counterexample(block, f)
                 if cex and cex["r"] != cex["s"] and cex not in found:
                     found.append(cex)
-        candidates[f.name] = found[:3]
+        candidates[f.name] = found[:3] or searched_counterexamples(f)
     confirm = Lemmas(crate_name, checked)
     for f in checked:
         req, ens, _ = shapes[f.name]
-        if ("unique", f.name) not in proved and ("unique-split", f.name) not in proved:
+        if not any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind")):
             for k, cex in enumerate(candidates[f.name]):
                 confirm.add(("confirm", f.name, k), confirm_lemma(f, cex, req, ens, k))
     confirmed = set()
@@ -559,11 +625,15 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         elif ("unique-split", f.name) in proved:
             entry.update(verdict="tight", strategy="split ⊎ + omega")
             keep[f.name] = [("unique-split", f.name)]
+        elif ("unique-grind", f.name) in proved:
+            entry.update(verdict="tight", strategy="grind (for bool)")
+            keep[f.name] = [("unique-grind", f.name)]
         else:
             done = sorted(k for k in confirmed if k[1] == f.name)
             if done:
                 cex = candidates[f.name][done[0][2]]
-                entry.update(verdict="loose", strategy="omega counterexample, confirmed by grind",
+                how = "sample inputs" if f.ret == "bool" else "omega counterexample"
+                entry.update(verdict="loose", strategy=f"{how}, confirmed by grind",
                              counterexample=cex)
                 keep[f.name] = [done[0]]
             else:
@@ -575,6 +645,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             "omega": "proved" if ("unique", f.name) in proved else "not proved",
             "split ⊎ + omega": ("proved" if ("unique-split", f.name) in proved else "not proved")
             if has_or(shape) else "no ⊎ to split"}
+        if uses_bool(f):
+            entry["strategies"]["grind (for bool)"] = "proved" if ("unique-grind", f.name) in proved else "not proved"
         results[f.name] = entry
 
     for f in checked:
@@ -589,6 +661,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 final.add(key, unique_omega(f, req))
             elif kind == "unique-split":
                 final.add(key, unique_split(f, shape, req))
+            elif kind == "unique-grind":
+                final.add(key, unique_grind(f, req))
             elif kind == "confirm":
                 final.add(key, confirm_lemma(f, candidates[f.name][key[2]], req, ens, key[2]))
     ok, output, errors, outside = run(final, "final")
@@ -693,7 +767,7 @@ def accept(fn, reason):
 
 # ---------------------------------------------------------------- output
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # plain key: (poetic name, plain name, default color). Listed worst first, the order of the report.
 VERDICTS = {

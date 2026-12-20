@@ -1,5 +1,17 @@
 # Milestone 6: Couplet on real Rattle code
 
+## Reach by release
+
+| Release | Checkable | Out of 154 top-level pub fns in 238 crates |
+|---|---|---|
+| 0.1.0 | 8 | u8 to u64 only |
+| 0.2.0 | 10 | adds bool and usize: zlib `compress_bound` ONE-LINER, `equal_bytes` DRAFT |
+
+After 0.2.0 the rest are: 50 generic, 43 another result type (mostly f32, Result, none), 29 no `ensures`,
+22 another parameter type (mostly `&[u8]`). `scan.py` prints this table.
+
+## The first run (0.1.0)
+
 Run on 2026-12-20 on this laptop (8 cores), with couplet 0.1.0. Every verdict below comes from a build
 that ran; nothing is guessed. Raw output: `milestone6.log` and one JSON file per crate in this folder.
 

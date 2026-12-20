@@ -1,0 +1,84 @@
+{
+  "crate": "examples/zlib/bytes",
+  "target": "bytes",
+  "functions": [
+    {
+      "function": "load16",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "load32",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "load64",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "load128",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "store16",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "store64",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "copy32",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "put",
+      "verdict": "unknown",
+      "why": "not checked: result type None is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "equal_bytes",
+      "contract": "requires: Lift {0, 𝓁} (Path ℕ in_a in_b → ⊥)\nensures: Lift {0, 𝓁} record {few : suc res_r ≤ 8; equal : Path (List ℕ) (take res_r (in_a % 256 ∷ in…[522 bytes]…_b / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ∷ []))}",
+      "hash": "80c319caaa95f8ee",
+      "verdict": "unknown",
+      "why": "omega found no proof, and no counterexample it printed held up",
+      "strategies": {
+        "omega": "not proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
+    },
+    {
+      "function": "match8",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "match16",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "match32",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "match_about",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    },
+    {
+      "function": "extend_match",
+      "verdict": "unknown",
+      "why": "not checked: parameter s: &[u8] is not an unsigned integer, usize or bool"
+    }
+  ],
+  "final_build": "passed",
+  "seconds": 7
+}

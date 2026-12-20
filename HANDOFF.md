@@ -23,14 +23,22 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
 - Output: worst-first table, poetic names (`--plain` for plain), colors (couplet.toml, NO_COLOR, off when
   not a terminal), `--json`. Version 0.1.0.
 
+- 0.2.0: bool and usize. Strategy 3, `grind`, only for functions with a bool (omega can't do Bool).
+  Bool counterexamples: true vs false at sample inputs, each confirmed by a checked lemma. Copies build
+  with `--check_visibility=false` (zlib's deps are visible only to its folder). A probe AnTT never
+  answers now means "the copy doesn't build". `tests/test_cli.sh` tests --plain, --json, NO_COLOR,
+  couplet.toml, accept, FREE VERSE and REVISED (12 pass). `scan.py` prints the reach table.
+- Seen once, not reproduced: one case in the first full run after the visibility flag change came out
+  DRAFT; three reruns gave the expected verdicts. Watch for it.
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
-- STOPPED here on the owner's order (M1, then M6, then show results). Waiting for the go-ahead.
-- Left: M2 item 4 rework (existence from the contract alone, with a spec-only case), M4 ledger test,
-  M5 output test (`--plain`, couplet.toml, NO_COLOR, `--json` are written but not yet tested), M7 README.
+- Plan (the owner, 2026-12-20): 0.3 structs (cases sort2, halve written, not yet supported), 0.4 generics at
+  u8, 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
+  (ask before any API). Later, ask first: community libraries. README after that.
 
 ## Decisions
 - Contracts are read from Rattle's own `f-ensures`/`f-requires` (module `Rattle.CRATE.contracts`), not
@@ -39,8 +47,6 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
 - The count line uses commas, not the spec's "·", per the owner's UI rule.
 
 ## Waiting on the owner
-- Go-ahead after the milestone 6 results.
-- README note: a non-total function can build with a contract no result meets (cases/impossible), so
+- README note (agreed: "only #[total] functions are guaranteed to pass"): a non-total function can build with a contract no result meets (cases/impossible), so
   "a function that builds always passes existence" holds only for #[total] functions.
-- Related work: only DafnyCert was found online; Guarantee Lab, rattle-audit, rattle-mutate and
-  rattle-witness were not. Where do they come from?
+- Related work: links given and read; notes in `notes/related-work.md`.
