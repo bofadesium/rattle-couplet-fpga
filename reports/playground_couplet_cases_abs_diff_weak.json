@@ -20,9 +20,13 @@
       "strategies": {
         "omega": "not proved",
         "split ⊎ + omega": "not proved"
+      },
+      "witness": {
+        "1": "accepted",
+        "0": "accepted"
       }
     }
   ],
   "final_build": "passed",
-  "seconds": 4
+  "seconds": 8
 }

@@ -1,0 +1,30 @@
+{
+  "crate": "tests/programs/levels/inherits",
+  "target": "inherits",
+  "functions": [
+    {
+      "function": "same",
+      "verdict": "unknown",
+      "why": "not checked: generic function"
+    },
+    {
+      "function": "seven",
+      "contract": "requires: Unit {𝓁}\nensures: Lift {0, 𝓁} (Path ℕ res_r 7)",
+      "hash": "1f868ebb8de3a455",
+      "verdict": "tight",
+      "strategy": "omega",
+      "existence": "holds: total and verified",
+      "strategies": {
+        "omega": "proved",
+        "split ⊎ + omega": "no ⊎ to split"
+      }
+    },
+    {
+      "function": "keep",
+      "verdict": "unknown",
+      "why": "not checked: generic function"
+    }
+  ],
+  "final_build": "passed",
+  "seconds": 3
+}

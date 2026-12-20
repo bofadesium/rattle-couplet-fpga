@@ -30,7 +30,8 @@ LAST_RUN = WORK / "last_run.json"
 
 # Unsigned integer types and their width in bits. A clause sees them as ℕ below 2^bits.
 WIDTHS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
-BUILD_TIMEOUT = 600  # seconds for one bazel build
+CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
+BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
 
 
 # ---------------------------------------------------------------- reading the .rt source
@@ -203,15 +204,15 @@ def make_copy(crate_dir, tag=""):
     return copy
 
 
-def bazel_build(copy, target):
+def bazel_build(copy, target, timeout=CRATE_LIMIT):
     label = f"//{module_path(copy)}:{target}"
     start = time.time()
     try:
         run = subprocess.run(["bazel", "build", label], cwd=ROOT, capture_output=True,
-                             text=True, timeout=BUILD_TIMEOUT)
+                             text=True, timeout=max(timeout, 1))
         output, ok = run.stdout + run.stderr, run.returncode == 0
     except subprocess.TimeoutExpired as e:
-        output, ok = f"TIMEOUT after {BUILD_TIMEOUT} s\n{e.stdout or ''}{e.stderr or ''}", False
+        output, ok = f"TIMEOUT after {timeout:.0f} s\n", False
     return ok, output, time.time() - start
 
 
@@ -453,10 +454,11 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
 
     copy = make_copy(crate_dir)
     couplet_file = copy / "proofs" / "Couplet.antt"
+    deadline = time.time() + CRATE_LIMIT
 
     def run(lemmas, label):
         couplet_file.write_text(lemmas.text)
-        ok, output, secs = bazel_build(copy, target)
+        ok, output, secs = bazel_build(copy, target, deadline - time.time())
         log(f"  {label}: {'ok' if ok else 'refused'} in {secs:.0f} s")
         (copy / f"couplet-{label}.log").write_text(output)
         (copy / f"couplet-{label}.antt").write_text(lemmas.text)
@@ -469,8 +471,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     for f in checked:
         probe_lemmas(f, lemmas)
     ok, output, errors, outside = run(lemmas, "probe")
-    if outside or "TIMEOUT" in output[:20]:
-        reason = "the crate doesn't build as it is" if outside else "the build timed out"
+    if outside or output.startswith("TIMEOUT"):
+        reason = "the crate doesn't build as it is" if outside else "over the 10 minute limit for one crate"
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": reason}
         report["functions"] = list(results.values())
@@ -505,7 +507,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         if key:
             failed.setdefault(key, []).append(block)
     proved = {r[2] for r in lemmas.ranges if r[2] not in failed}
-    if outside or "TIMEOUT" in output[:20]:
+    if outside or output.startswith("TIMEOUT"):
         proved = set()
 
     # 3. Confirm each counterexample, so that LOOSE is checked too.
@@ -588,8 +590,11 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     ok, output, errors, outside = run(final, "final")
     report["final_build"] = "passed" if ok else "FAILED"
     if not ok:
+        why = ("over the 10 minute limit for one crate" if output.startswith("TIMEOUT")
+               else "the final build of the winning proofs failed")
         for f in checked:
-            results[f.name].update(verdict="unknown", why="the final build of the winning proofs failed")
+            results[f.name].update(verdict="unknown", why=why)
+            results[f.name].pop("counterexample", None)
     elif witness:
         for f in checked:
             if results[f.name]["verdict"] == "loose":
@@ -733,7 +738,7 @@ def paint(text, hex_color, use_color):
 def detail_of(e):
     if "counterexample" in e:
         c = e["counterexample"]
-        ins = " ".join(f"{k}={v}" for k, v in c["inputs"].items())
+        ins = " ".join(f"{k}={v}" for k, v in c["inputs"].items()) or "(no inputs)"
         text = f"{ins} → both {c['r']} and {c['s']} pass"
         if "witness" in e:
             accepted = [v for v, ok in e["witness"].items() if ok == "accepted"]
@@ -795,7 +800,12 @@ def main():
     REPORTS.mkdir(exist_ok=True)
     log = lambda text: print(text, file=sys.stderr)   # progress goes to stderr, results to stdout
     reports = []
+    batch_start = time.time()
     for crate in args.crates:
+        if time.time() - batch_start > BATCH_LIMIT:
+            log(f"{crate}: not started, the run is near 30 minutes")
+            reports.append({"crate": crate, "functions": [], "skipped": "not started: the run was near 30 minutes"})
+            continue
         log(f"{crate}:")
         start = time.time()
         report = check_crate(Path(crate), witness=not args.no_witness, log=log)

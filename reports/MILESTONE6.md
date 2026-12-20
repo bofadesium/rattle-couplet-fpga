@@ -1,0 +1,45 @@
+# Milestone 6: Couplet on real Rattle code
+
+Run on 2026-12-20 on this laptop (8 cores), with couplet 0.1.0. Every verdict below comes from a build
+that ran; nothing is guessed. Raw output: `milestone6.log` and one JSON file per crate in this folder.
+
+## Which crates
+
+I scanned 238 crates (`tests/programs`, `examples`, `tests/first_programs`), with 154 top-level `pub fn`s
+in their root files. Couplet 0.1.0 can check 8 of them. The others are left out, for these reasons:
+
+| Functions | Why Couplet can't check them yet |
+|---|---|
+| 58 | the result isn't an unsigned integer, or there is no result |
+| 50 | generic |
+| 29 | no `ensures` |
+| 9 | a parameter isn't an unsigned integer |
+
+Functions in submodules and `impl` blocks weren't counted or checked. The 8 that can be checked sit in
+6 crates, all in `tests/programs`. `examples` and `tests/first_programs` have none. Each crate took
+under 15 seconds, far below the 10-minute limit.
+
+## Results
+
+| Function | Contract (as Rattle computes it) | Verdict | Detail |
+|---|---|---|---|
+| `by_hand/clauses::small` | `result < 5`, no inputs | COUPLET | 1 and 0 both pass; Rattle verified bodies returning each |
+| `separate/a::max` | `result ≡ larger x y` | ONE-LINER | omega |
+| `separate/b::baseline` | `result ≡ 1` | ONE-LINER | omega |
+| `by_hand/clauses::quiet` | `result ≡ n` | ONE-LINER | omega |
+| `by_hand/clauses::in_a_closure` | `result ≡ 2` | ONE-LINER | omega |
+| `levels/inherits::seven` | `result ≡ 7` | ONE-LINER | omega |
+| `assuming/numbers::second` | `result ≡ b` | ONE-LINER | omega |
+| `triples/trait_specs::three` | `result ≡ 3` | ONE-LINER | omega |
+
+No WRITER'S BLOCK and no DRAFT among the checked functions. The 10 DRAFT lines in `milestone6.log` are
+functions in the same crates that weren't checked (generic, no `ensures`, or another result type).
+
+## What this says
+
+- Every ONE-LINER here has a contract of the form `result ≡ expression`, which is tight by construction.
+  These confirm that Couplet reads real contracts correctly, but none of them is a hard case.
+- `small` is loose. It is a test of clauses, so `result < 5` is very likely loose on purpose: a case
+  for `couplet accept`.
+- Couplet's reach is the main limit today: 8 of 154 functions. Generic functions and other result types
+  (`bool`, `Option`, structs, references) are the next step.
