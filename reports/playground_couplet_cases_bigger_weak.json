@@ -6,7 +6,7 @@
       "function": "bigger",
       "contract": "requires: Unit {𝓁}\nensures: Lift {0, 𝓁} (in_x ≤ res_r × in_y ≤ res_r)",
       "hash": "5858f26a401debd1",
-      "verdict": "loose",
+      "verdict": "changed",
       "strategy": "omega counterexample, confirmed by grind",
       "counterexample": {
         "inputs": {
@@ -20,7 +20,8 @@
       "strategies": {
         "omega": "not proved",
         "split ⊎ + omega": "no ⊎ to split"
-      }
+      },
+      "why": "the contract changed since it was accepted (test: loose on purpose); run `couplet accept bigger --reason ...` again if it is still meant to be loose"
     }
   ],
   "final_build": "passed",

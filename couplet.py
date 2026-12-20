@@ -90,8 +90,37 @@ def split_top(text, sep):
 CLAUSE_WORDS = r"(requires|ensures|spec|total_if|panics_only_if|io|limited_to|allows|canceled)"
 
 
+# The crate's plain structs: name -> [(field, type)], set by read_structs for the crate being checked.
+STRUCTS = {}
+
+
+def read_structs(source):
+    """Top-level `struct Name { field: type, ... }` whose fields are all unsigned integers or bool,
+    with no generics, no ghost fields and no model. Others stay unsupported."""
+    text = strip_comments(source)
+    found = {}
+    for m in re.finditer(r"\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{", text):
+        body = text[m.end():matching_close(text, m.end() - 1, "{", "}")]
+        fields = []
+        for part in split_top(body, ","):
+            part = re.sub(r"^pub\s+", "", part.strip())
+            if not part:
+                continue
+            if ":" not in part or part.startswith("ghost"):
+                fields = None
+                break
+            name, ty = (x.strip() for x in part.split(":", 1))
+            fields.append((name, ty))
+        has_model = re.search(r"impl\s+Model\s+for\s+" + m.group(1) + r"\b", text)
+        if fields and not has_model and all(t in SUPPORTED for _, t in fields):
+            found[m.group(1)] = fields
+    return found
+
+
 def read_functions(source):
     """Find the pub functions at the top level of a crate's root file."""
+    STRUCTS.clear()
+    STRUCTS.update(read_structs(source))
     text = strip_comments(source)
     functions, depth, i = [], 0, 0
     pattern = re.compile(r"\bpub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -158,12 +187,12 @@ def read_one(text, m):
         fn.skip = "generic function"
     elif not fn.has_ensures:
         fn.skip = "no ensures"
-    elif ret not in SUPPORTED:
-        fn.skip = f"result type {ret} is not an unsigned integer, usize or bool"
+    elif ret not in SUPPORTED and ret not in STRUCTS:
+        fn.skip = f"result type {ret} is not an unsigned integer, usize, bool or a struct of those"
     else:
         for pname, ptype in params:
-            if ptype not in SUPPORTED:
-                fn.skip = f"parameter {pname}: {ptype} is not an unsigned integer, usize or bool"
+            if ptype not in SUPPORTED and ptype not in STRUCTS:
+                fn.skip = f"parameter {pname}: {ptype} is not an unsigned integer, usize, bool or a struct of those"
                 break
     end = matching_close(text, body_open, "{", "}") + 1 if body_open is not None else len(text)
     return fn, end
@@ -242,7 +271,7 @@ from RattleGenerated.Prelude use Bool, false, inl, inr, true, ℕ, ◌≡◌, �
 from RattleDescriptions.Calls use ThisCall
 from RattleOwnership.Formula.Forms use Trivial
 from Rattle.{crate}.contracts use {names}
-"""
+{types}"""
 
 
 class Lemmas:
@@ -250,7 +279,9 @@ class Lemmas:
 
     def __init__(self, crate, functions):
         names = ", ".join(f"{f.name}-ensures, {f.name}-requires" for f in functions)
-        self.text = HEADER.format(crate=crate, names=names)
+        used = sorted({t for f in functions for t in [f.ret] + [t for _, t in f.params] if t in STRUCTS})
+        types = f"from Rattle.{crate}.types use {', '.join(used)}\n" if used else ""
+        self.text = HEADER.format(crate=crate, names=names, types=types)
         self.ranges = []  # (first line, last line, key)
 
     def add(self, key, text):
@@ -266,26 +297,59 @@ class Lemmas:
 
 
 class Ty:
-    """How a Rust type looks to AnTT: u8..u64 are ℕ below 2^bits, and bool is Bool."""
+    """How a Rust type looks to AnTT: u8..u64 and usize are ℕ below 2^bits, bool is Bool, and a plain
+    struct is its record in the crate's `types`, made of those."""
 
     def __init__(self, rust):
         self.rust = rust
+        self.fields = STRUCTS.get(rust)
         self.bound = 2 ** WIDTHS[rust] if rust in WIDTHS else None
-        self.antt = "Bool" if rust == "bool" else "ℕ"
+        self.antt = rust if self.fields else ("Bool" if rust == "bool" else "ℕ")
 
-    def range(self, name):
-        return f"{name} < {self.bound}" if self.bound else None
+    def ranges(self, name):
+        """The facts that bound a value of this type, one per number in it."""
+        if self.fields:
+            return [r for f, t in self.fields for r in Ty(t).ranges(f"{name}.{f}")]
+        return [f"{name} < {self.bound}"] if self.bound else []
 
-    def real_range(self, name):
-        """For a counterexample: a usize value must fit 32 bits too."""
-        return f"{name} < {2 ** 32}" if self.rust == "usize" else self.range(name)
+    def real_ranges(self, value):
+        """For a counterexample's literal: a usize value must fit 32 bits too."""
+        if self.fields:
+            return [r for f, t in self.fields for r in Ty(t).real_ranges(value[f])]
+        if self.rust == "usize":
+            return [f"{value} < {2 ** 32}"]
+        return [f"{value} < {self.bound}"] if self.bound else []
 
-    def samples(self):
+    def samples(self, limit=9):
+        if self.fields:
+            combos = itertools.product(*[Ty(t).samples() for _, t in self.fields])
+            return [dict(zip([f for f, _ in self.fields], c)) for c in itertools.islice(combos, limit)]
         top = 2 ** 32 - 1 if self.rust == "usize" else (self.bound or 0) - 1
         return [0, 1, top] if self.bound else ["false", "true"]
 
+    def literal(self, value):
+        if self.fields:
+            return "record { " + "; ".join(f"{f} = {Ty(t).literal(value[f])}" for f, t in self.fields) + " }"
+        return str(value)
+
+    def rust_literal(self, value):
+        if self.fields:
+            return self.rust + " { " + ", ".join(f"{f}: {Ty(t).rust_literal(value[f])}" for f, t in self.fields) + " }"
+        return str(value)
+
+    def same(self, r, s):
+        """Uniqueness: two values are the same, field by field for a struct."""
+        if self.fields:
+            return [(f"{r}.{f} ≡ {s}.{f}", t) for f, t in self.fields]
+        return [(f"{r} ≡ {s}", self.rust)]
+
     def differ(self, r, s):
-        """A statement that r and s differ, and a term that proves it."""
+        """A statement that the literals r and s differ, and a term that proves it."""
+        if self.fields:
+            for f, t in self.fields:
+                if r[f] != s[f]:
+                    return Ty(t).differ(r[f], s[f])
+            return None
         if self.bound:
             return f"◌≢◌ {{A = ℕ}} {r} {s}", "λ e. absurd (omega e)"
         return f"◌≢◌ {{A = Bool}} {r} {s}", "λ e. grind (e)"
@@ -299,7 +363,7 @@ def inputs(f):
     """Binders, argument names, and named range facts for the inputs."""
     names = [f"in_{p}" for p, _ in f.params]
     binds = "".join(f"(in_{p} : {Ty(t).antt}) " for p, t in f.params)
-    facts = [(f"rg_{p}", Ty(t).range(f"in_{p}")) for p, t in f.params if Ty(t).range(f"in_{p}")]
+    facts = [(f"rg_{p}_{i}", r) for p, t in f.params for i, r in enumerate(Ty(t).ranges(f"in_{p}"))]
     return names, " ".join(names), binds, facts
 
 
@@ -325,38 +389,52 @@ def vacuous_lemma(f):
             f"couplet-vacuous-{f.name} ct cc {args} {' '.join(names)} = {tactic} ({', '.join(names)})")
 
 
+def has_bool(rust):
+    return rust == "bool" or any(t == "bool" for _, t in STRUCTS.get(rust, []))
+
+
 def uses_bool(f):
-    return f.ret == "bool" or any(t == "bool" for _, t in f.params)
+    return has_bool(f.ret) or any(has_bool(t) for _, t in f.params)
 
 
 def unique_head(f, suffix, req):
+    """The uniqueness lemma's statement. Returns it, the facts to pass a tactic, and the goal's parts."""
     _, args, binds, facts = inputs(f)
     rt = Ty(f.ret)
-    hyps = facts + [(n, rt.range(v)) for n, v in [("rgr", "res_r"), ("rgs", "res_s")] if rt.range(v)]
+    hyps = facts + [(f"rgr{i}", h) for i, h in enumerate(rt.ranges("res_r"))]
+    hyps += [(f"rgs{i}", h) for i, h in enumerate(rt.ranges("res_s"))]
     hyps += [("hq", f"{f.name}-requires ct cc {args}"), ("hr", f"{f.name}-ensures ct cc {args} res_r"),
              ("hs", f"{f.name}-ensures ct cc {args} res_s")]
     names = [n for n, _ in hyps]
     used = [n for n in names if not (n == "hq" and req.startswith("Unit"))]   # omega refuses a Unit
+    parts = rt.same("res_r", "res_s")
+    goal = " × ".join(f"({g})" for g, _ in parts) if len(parts) > 1 else parts[0][0]
     head = (f"pub couplet-{suffix}-{f.name} {{𝓁}} : {ctx()} {binds}(res_r res_s : {rt.antt}) → "
-            f"{' → '.join(h for _, h in hyps)} → res_r ≡ res_s\n"
+            f"{' → '.join(h for _, h in hyps)} → {goal}\n"
             f"couplet-{suffix}-{f.name} ct cc {args} res_r res_s {' '.join(names)} = ")
-    return head, used
+    return head, used, parts
+
+
+def each_part(parts, call):
+    """One tactic call per part of the goal, as a tuple if there are several."""
+    calls = [call for _ in parts]
+    return calls[0] if len(calls) == 1 else "(" + ", ".join(calls) + ")"
 
 
 def unique_omega(f, req):
-    head, names = unique_head(f, "unique", req)
-    return head + f"omega ({', '.join(names)})"
+    head, names, parts = unique_head(f, "unique", req)
+    return head + each_part(parts, f"omega ({', '.join(names)})")
 
 
 def unique_grind(f, req):
     """Only for functions with a bool: omega doesn't reason about Bool, and grind does."""
-    head, names = unique_head(f, "unique-grind", req)
-    return head + f"grind ({', '.join(names)})"
+    head, names, parts = unique_head(f, "unique-grind", req)
+    return head + each_part(parts, f"grind ({', '.join(names)})")
 
 
 def unique_split(f, shape, req, limit=64):
     """Case-split each ⊎ of hr and hs, then omega in each case. None if there is no ⊎."""
-    head, names = unique_head(f, "unique-split", req)
+    head, names, parts = unique_head(f, "unique-split", req)
     counter = itertools.count()
     leaves = [0]
 
@@ -376,7 +454,7 @@ def unique_split(f, shape, req, limit=64):
                 right = gen([(b, tree[2])] + pending, rest + [b])
                 return f"elim {term} [ inl {a} ↦ {left} | inr {b} ↦ {right} ]"
         leaves[0] += 1
-        return f"omega ({', '.join(facts)})"
+        return each_part(parts, f"omega ({', '.join(facts)})")
 
     if not has_or(shape):
         return None
@@ -438,14 +516,23 @@ def computed_types(output, lemmas, file_name):
 
 
 def counterexample(block, f):
+    """The values in a refusal by omega, as inputs and two results. Missing numbers are 0."""
     m = re.search(r"at ((?:`[^`]+` = \d+(?:, )?)+)", block)
-    if not m or Ty(f.ret).antt != "ℕ":
+    rt = Ty(f.ret)
+    if not m or not (rt.bound or rt.fields):   # a bool result has its own search; a struct's bools stay false
         return None
     values = dict(re.findall(r"`([^`]+)` = (\d+)", m.group(1)))
-    found = {p: (int(values.get(f"in_{p}", 0)) if Ty(t).bound else "false") for p, t in f.params}
-    if "res_r" not in values and "res_s" not in values:
+
+    def value(name, rust):
+        ty = Ty(rust)
+        if ty.fields:
+            return {fl: value(f"{name}.{fl}", t) for fl, t in ty.fields}
+        return int(values.get(name, 0)) if ty.bound else "false"
+
+    if not any(k.startswith("res_") for k in values):
         return None
-    return {"inputs": found, "r": int(values.get("res_r", 0)), "s": int(values.get("res_s", 0))}
+    return {"inputs": {p: value(f"in_{p}", t) for p, t in f.params},
+            "r": value("res_r", f.ret), "s": value("res_s", f.ret)}
 
 
 def searched_counterexamples(f, limit=27):
@@ -455,16 +542,20 @@ def searched_counterexamples(f, limit=27):
     return [{"inputs": c, "r": "true", "s": "false"} for c in candidate_inputs(f, limit)]
 
 
+def literal_args(f, at):
+    return " ".join(f"({Ty(t).literal(at[p])})" for p, t in f.params)
+
+
 def confirm_lemma(f, cex, req_text, ens_text, tag):
     """AnTT checks that this input meets requires, and that both results meet ensures."""
-    args = " ".join(str(cex["inputs"][p]) for p, _ in f.params)
+    args = literal_args(f, cex["inputs"])
     rt, r, s = Ty(f.ret), cex["r"], cex["s"]
-    parts = [(Ty(t).real_range(str(cex["inputs"][p])), "omega") for p, t in f.params if Ty(t).bound]
-    parts += [(rt.real_range(str(v)), "omega") for v in (r, s) if rt.bound]
+    parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(cex["inputs"][p])]
+    parts += [(fact, "omega") for v in (r, s) for fact in rt.real_ranges(v)]
     parts += [rt.differ(r, s),
               (f"{f.name}-requires ct cc {args}", proof_of(req_text)),
-              (f"{f.name}-ensures ct cc {args} {r}", proof_of(ens_text)),
-              (f"{f.name}-ensures ct cc {args} {s}", proof_of(ens_text))]
+              (f"{f.name}-ensures ct cc {args} ({rt.literal(r)})", proof_of(ens_text)),
+              (f"{f.name}-ensures ct cc {args} ({rt.literal(s)})", proof_of(ens_text))]
     return (f"pub couplet-confirm{tag}-{f.name} {{𝓁}} : {ctx()} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
             f"couplet-confirm{tag}-{f.name} ct cc = ({', '.join(q for _, q in parts)})")
@@ -472,14 +563,13 @@ def confirm_lemma(f, cex, req_text, ens_text, tag):
 
 def impossible_lemma(f, at, req_text, tag):
     """At this input, requires holds and no result meets ensures."""
-    args = " ".join(str(at[p]) for p, _ in f.params)
+    args = literal_args(f, at)
     rt = Ty(f.ret)
-    if rt.bound:
-        no_result = f"(res_r : ℕ) → {rt.range('res_r')} → {f.name}-ensures ct cc {args} res_r → ⊥"
-        proof = "λ res_r rgr hr. omega (rgr, hr)"
-    else:
-        no_result = f"(res_r : Bool) → {f.name}-ensures ct cc {args} res_r → ⊥"
-        proof = "λ res_r hr. grind (hr)"
+    facts = rt.ranges("res_r")
+    names = [f"rgr{i}" for i in range(len(facts))]
+    no_result = f"(res_r : {rt.antt}) → " + "".join(f"{h} → " for h in facts) + f"{f.name}-ensures ct cc {args} res_r → ⊥"
+    tactic = "grind" if has_bool(f.ret) else "omega"
+    proof = f"λ res_r {' '.join(names + ['hr'])}. {tactic} ({', '.join(names + ['hr'])})"
     return (f"pub couplet-impossible{tag}-{f.name} {{𝓁}} : {ctx()} → "
             f"({f.name}-requires ct cc {args}) × ({no_result})\n"
             f"couplet-impossible{tag}-{f.name} ct cc = ({proof_of(req_text)}, {proof})")
@@ -701,23 +791,30 @@ def build_witness(crate_dir, target, root, f, cex, log):
     """Two bodies that differ only at the counterexample input: one returns r, one s.
     If Rattle verifies both, the contract really allows two results there."""
     EVIDENCE.mkdir(exist_ok=True)
-    test = " && ".join(f"{p} == {cex['inputs'][p]}" for p, _ in f.params) or "true"
+    def equal(name, rust, value):
+        ty = Ty(rust)
+        if ty.fields:
+            return [c for fl, t in ty.fields for c in equal(f"{name}.{fl}", t, value[fl])]
+        return [f"{name} == {value}"]
+    test = " && ".join(c for p, t in f.params for c in equal(p, t, cex["inputs"][p])) or "true"
+    rt = Ty(f.ret)
     outcome = {}
     for which in ["r", "s"]:
         copy = make_copy(crate_dir, f"__witness_{f.name}_{which}")
         source = (copy / "src" / root.name).read_text()
-        patch = f" if {test} {{ return {cex[which]}; }}"
+        patch = f" if {test} {{ return {rt.rust_literal(cex[which])}; }}"
         patched = source[:f.body_open + 1] + patch + source[f.body_open + 1:]
         (copy / "src" / root.name).write_text(patched)
         (copy / "proofs" / "Couplet.antt").write_text(
             "from RattleGenerated.Prelude use ThisTarget\nmod Couplet ⦃this_target : ThisTarget⦄ where\n")
         ok, output, secs = bazel_build(copy, target)
-        log(f"  witness {f.name} returning {cex[which]}: {'accepted' if ok else 'refused'} in {secs:.0f} s")
-        name = f"{re.sub(r'[^A-Za-z0-9_]', '_', str(module_path(crate_dir)))}__{f.name}__returns_{cex[which]}"
+        shown = show_value(cex[which])
+        log(f"  witness {f.name} returning {shown}: {'accepted' if ok else 'refused'} in {secs:.0f} s")
+        name = f"{re.sub(r'[^A-Za-z0-9_]', '_', str(module_path(crate_dir)))}__{f.name}__returns_{which}"
         (EVIDENCE / f"{name}.rt").write_text(patched)
         tail = "\n".join(output.strip().splitlines()[-15:])
         (EVIDENCE / f"{name}.log").write_text(tail + "\n")
-        outcome[str(cex[which])] = "accepted" if ok else "refused"
+        outcome[shown] = "accepted" if ok else "refused"
         shutil.rmtree(copy)   # the real crate was never touched; drop the patched copy
     return outcome
 
@@ -767,7 +864,7 @@ def accept(fn, reason):
 
 # ---------------------------------------------------------------- output
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # plain key: (poetic name, plain name, default color). Listed worst first, the order of the report.
 VERDICTS = {
@@ -813,11 +910,17 @@ def paint(text, hex_color, use_color):
     return f"\x1b[1;38;2;{r};{g};{b}m{text}\x1b[0m"
 
 
+def show_value(v):
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{k}: {show_value(x)}" for k, x in v.items()) + "}"
+    return str(v)
+
+
 def detail_of(e):
     if "counterexample" in e:
         c = e["counterexample"]
-        ins = " ".join(f"{k}={v}" for k, v in c["inputs"].items()) or "(no inputs)"
-        text = f"{ins} → both {c['r']} and {c['s']} pass"
+        ins = " ".join(f"{k}={show_value(v)}" for k, v in c["inputs"].items()) or "(no inputs)"
+        text = f"{ins} → both {show_value(c['r'])} and {show_value(c['s'])} pass"
         if "witness" in e:
             accepted = [v for v, ok in e["witness"].items() if ok == "accepted"]
             text += f"; Rattle verified bodies returning {' and '.join(accepted)}" if len(accepted) == 2 \
@@ -826,7 +929,7 @@ def detail_of(e):
             text += f" ({e['why']})"
         return text
     if "example" in e:
-        ins = " ".join(f"{k}={v}" for k, v in e["example"].items())
+        ins = " ".join(f"{k}={show_value(v)}" for k, v in e["example"].items())
         return f"{ins} → {e['why']}"
     if e["verdict"] == "tight":
         return f"proved by {e['strategy']}"

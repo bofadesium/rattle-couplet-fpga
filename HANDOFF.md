@@ -31,12 +31,16 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
 - Seen once, not reproduced: one case in the first full run after the visibility flag change came out
   DRAFT; three reruns gave the expected verdicts. Watch for it.
 
+- 0.3.0: plain structs (fields u8..u64, usize, bool; no generics, ghosts or model). Uniqueness is
+  every field equal; literals are `record { f = v }`; witnesses return `Name { f: v }`. Cases sort2 and
+  halve: weak COUPLET, fixed ONE-LINER. No reach gain on real crates.
+
 ## How to run and test
 From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
-- Plan (the owner, 2026-12-20): 0.3 structs (cases sort2, halve written, not yet supported), 0.4 generics at
+- Plan (the owner, 2026-12-20): 0.4 generics at
   u8, 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
   (ask before any API). Later, ask first: community libraries. README after that.
 

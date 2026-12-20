@@ -6,8 +6,9 @@
 |---|---|---|
 | 0.1.0 | 8 | u8 to u64 only |
 | 0.2.0 | 10 | adds bool and usize: zlib `compress_bound` ONE-LINER, `equal_bytes` DRAFT |
+| 0.3.0 | 10 | adds structs of those; no new real function qualifies |
 
-After 0.2.0 the rest are: 50 generic, 43 another result type (mostly f32, Result, none), 29 no `ensures`,
+After 0.3.0 the rest are: 50 generic, 43 another result type (mostly f32, Result, none), 29 no `ensures`,
 22 another parameter type (mostly `&[u8]`). `scan.py` prints this table.
 
 ## The first run (0.1.0)
