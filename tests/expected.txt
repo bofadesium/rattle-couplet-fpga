@@ -1,0 +1,25 @@
+# Every case and example, with the verdict it must get. tests/run.sh fails if any of these changes.
+# A case named _weak is loose, _fixed is tight; impossible and vacuous promise what no result can meet.
+cases/abs_diff_fixed abs_diff tight
+cases/abs_diff_weak abs_diff loose
+cases/bigger_fixed bigger tight
+cases/bigger_weak bigger loose
+cases/clamp_fixed clamp tight
+cases/clamp_weak clamp loose
+cases/halve_fixed halve tight
+cases/halve_weak halve loose
+cases/impossible pred impossible
+cases/in_range_fixed in_range tight
+cases/in_range_weak in_range loose
+cases/is_even_fixed is_even tight
+cases/is_even_weak is_even loose
+cases/min_fixed min tight
+cases/min_weak min loose
+cases/modules_weak inner::half loose
+cases/modules_weak low loose
+cases/modules_weak Pair::smaller loose
+cases/sort2_fixed sort2 tight
+cases/sort2_weak sort2 loose
+cases/vacuous never impossible
+examples/bigger_fixed bigger tight
+examples/bigger_weak bigger loose

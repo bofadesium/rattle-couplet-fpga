@@ -1,9 +1,9 @@
 #!/bin/bash
-# Quick checks of couplet's flags. Run from anywhere: playground/couplet/tests/test_cli.sh
+# Quick checks of couplet's flags. Run from anywhere: tests/test_cli.sh (tests/run.sh runs it too)
 # Uses one small crate (cases/bigger_weak, a COUPLET) and a throwaway ledger and folder.
 set -u
 cd "$(dirname "$0")/.."
-crate=playground/couplet/cases/bigger_weak
+crate=cases/bigger_weak
 tmp=$(mktemp -d)
 export COUPLET_LEDGER=$tmp/ledger.json
 failures=0
@@ -46,6 +46,17 @@ json.dump(d, open(p, 'w'))"
 run > $tmp/changed.txt
 check "a changed contract shows REVISED" grep -q "REVISED" $tmp/changed.txt
 check "accept refuses a function that isn't loose" bash -c "! ./couplet accept nosuchfn --reason x"
+
+# Mistakes give one plain line, never a traceback.
+one_line() {  # one_line NEEDLE ARGS...: couplet ARGS fails with a single line holding NEEDLE
+  local needle=$1; shift
+  local out; out=$(./couplet "$@" 2>&1) && return 1
+  [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] && printf '%s' "$out" | grep -q "$needle"
+}
+check "a wrong path is one line" one_line "there is no folder" check nosuch/crate
+check "a folder that isn't a crate is one line" one_line "no BUILD.bazel" check cases
+check "a crate outside Rattle is one line" one_line "outside the Rattle checkout" check "$tmp"
+check "a path from Couplet's folder works" bash -c "COUPLET_LEDGER=$tmp/empty.json ./couplet check --no-witness cases/bigger_weak 2>/dev/null | grep -q COUPLET"
 
 rm -rf "$tmp"
 echo "$failures failed"

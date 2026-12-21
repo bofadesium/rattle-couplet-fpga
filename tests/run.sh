@@ -1,0 +1,43 @@
+#!/bin/bash
+# Runs every case and example, then the CLI tests. Fails if any verdict differs from tests/expected.txt.
+# Run from anywhere: tests/run.sh
+set -u
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+export COUPLET_LEDGER=$tmp/ledger.json   # an empty ledger, so nothing is FREE VERSE by accident
+crates=$(grep -v '^#' tests/expected.txt | cut -d' ' -f1 | sort -u)
+echo "Checking $(echo "$crates" | wc -l) crates..."
+./couplet check --json $crates 2> $tmp/log > $tmp/out.json || { echo "FAIL  couplet check stopped:"; tail -3 $tmp/log; exit 1; }
+python3 - "$tmp/out.json" <<'PY'
+import json, sys
+from pathlib import Path
+here = Path.cwd().resolve()                        # Couplet's folder
+prefix = str(here.relative_to(here.parent.parent)) + "/"   # e.g. playground/couplet/
+got = {}
+for r in json.load(open(sys.argv[1]))["crates"]:
+    crate = r["crate"].removeprefix(prefix)        # playground/couplet/cases/x -> cases/x
+    for e in r["functions"]:
+        got[(crate, e["function"])] = e["verdict"]
+want = {}
+for line in open("tests/expected.txt"):
+    if line.strip() and not line.startswith("#"):
+        crate, fn, verdict = line.split()
+        want[(crate, fn)] = verdict
+bad = 0
+for key in sorted(want):
+    if got.get(key) != want[key]:
+        print(f"FAIL  {key[0]}::{key[1]}: expected {want[key]}, got {got.get(key, 'nothing')}")
+        bad += 1
+for key in sorted(set(got) - set(want)):
+    print(f"FAIL  {key[0]}::{key[1]}: not in tests/expected.txt")
+    bad += 1
+ok = sum(1 for key in want if got.get(key) == want[key])
+print(f"{ok} of {len(want)} verdicts as expected")
+sys.exit(1 if bad else 0)
+PY
+verdicts=$?
+echo
+tests/test_cli.sh
+cli=$?
+rm -rf "$tmp"
+[ $verdicts -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }

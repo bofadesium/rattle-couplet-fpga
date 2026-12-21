@@ -23,10 +23,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent            # playground/couplet
 ROOT = HERE.parent.parent                         # the rattle/ Bazel module
 WORK = HERE / "work"                              # copies of crates; safe to delete
-EVIDENCE = HERE / "evidence"                      # witness implementations for LOOSE
-REPORTS = HERE / "reports"
+# Each run writes its witness bodies, reports and attempt log under work/, so a run never changes the
+# published ones that git keeps in evidence/ and reports/.
+EVIDENCE = WORK / "evidence"                      # witness implementations for LOOSE
+REPORTS = WORK / "reports"
 ATTEMPTS = Path(os.environ.get("COUPLET_ATTEMPTS", HERE / "attempts"))                     # proof attempts for DRAFT functions, one TOML per function
-ATTEMPT_LOG = Path(os.environ.get("COUPLET_ATTEMPT_LOG", HERE / "reports" / "attempts.log"))  # every attempt and AnTT's answer, one JSON line each
+ATTEMPT_LOG = Path(os.environ.get("COUPLET_ATTEMPT_LOG", WORK / "attempts.log"))  # every attempt and AnTT's answer, one JSON line each
 ATTEMPT_LIMIT = 3                                # tries per function, then give up
 LEDGER = Path(os.environ.get("COUPLET_LEDGER", HERE / "couplet.ledger.json"))   # tests point it elsewhere
 LAST_RUN = WORK / "last_run.json"
@@ -269,8 +271,27 @@ def crate_target(crate_dir):
     build = (crate_dir / "BUILD.bazel").read_text()
     m = re.search(r"(rattle_library|rattle_binary|program_test)\(\s*name\s*=\s*\"([^\"]+)\"", build)
     if not m:
-        raise SystemExit(f"{crate_dir}: no rattle_library, rattle_binary or program_test in BUILD.bazel")
+        raise SystemExit(f"couplet: {crate_dir}/BUILD.bazel has no rattle_library or rattle_binary, so it isn't a Rattle crate.")
     return m.group(2)
+
+
+def find_crate(arg):
+    """The crate folder that `arg` names, tried from the current folder, then Couplet's, then rattle/.
+    A mistake stops the run with one line that says what to type instead."""
+    given = Path(arg)
+    tries = [given] if given.is_absolute() else [Path.cwd() / given, HERE / given, ROOT / given]
+    crate = next((t.resolve() for t in tries if t.is_dir()), None)
+    if crate is None:
+        raise SystemExit(f"couplet: there is no folder {arg}. Give a crate folder, like examples/bigger_weak.")
+    if not crate.is_relative_to(ROOT):
+        raise SystemExit(f"couplet: {arg} is outside the Rattle checkout ({ROOT}). Move the crate inside it, "
+                         "for example under playground/.")
+    if not (crate / "BUILD.bazel").exists():
+        raise SystemExit(f"couplet: {arg} has no BUILD.bazel, so it isn't a crate. Give the folder that holds BUILD.bazel.")
+    if root_file(crate) is None:
+        raise SystemExit(f"couplet: {arg} has no src/lib.rt or src/main.rt, so there is nothing to check.")
+    crate_target(crate)
+    return crate
 
 
 def root_file(crate_dir):
@@ -804,7 +825,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     # The probes are wrong on purpose, so AnTT must refuse them. A passing build means that this crate's
     # proofs aren't checked (as with `proved = False`), and then no lemma would mean anything.
     if outside or output.startswith("TIMEOUT") or ok:
-        reason = ("the crate doesn't build as it is" if outside else
+        reason = (f"the crate doesn't build; see why with: bazel build //{module_path(crate_dir)}:{target}" if outside else
                   "over the 10 minute limit for one crate" if not ok else
                   "its proofs aren't checked (the deliberately wrong probes passed)")
         for f in checked:
@@ -1079,7 +1100,7 @@ def log_attempt(crate_dir, f, n, a, result):
 def build_witness(crate_dir, target, root, f, cex, log):
     """Two bodies that differ only at the counterexample input: one returns r, one s.
     If Rattle verifies both, the contract really allows two results there."""
-    EVIDENCE.mkdir(exist_ok=True)
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
     def equal(name, rust, value):
         ty = Ty(rust)
         if ty.fields:
@@ -1238,6 +1259,11 @@ def show(reports, settings):
     rows.sort(key=lambda row: (row[0], row[1]))
     total = len(rows)
     print(f"couplet {__version__}: {total} function{'s' * (total != 1)} in {len(reports)} crate{'s' * (len(reports) != 1)}")
+    for r in reports:
+        if not r["functions"] and "skipped" not in r:
+            print(f"{r['crate']}: no pub functions at the top of its files, so nothing to check.")
+    if not rows:
+        return
     print()
     name_width = max([len(name) for _, name, _ in rows] + [0])
     label = lambda key: VERDICTS[key][1] if plain else VERDICTS[key][0]
@@ -1255,7 +1281,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"couplet {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="check each pub function's contract")
-    check.add_argument("crates", nargs="+", help="crate folders, relative to rattle/ or absolute")
+    check.add_argument("crates", nargs="+", help="crate folders: from here, from Couplet's folder, from rattle/, or absolute")
     check.add_argument("--no-witness", action="store_true", help="skip building witnesses for loose contracts")
     check.add_argument("--plain", action="store_true", help="plain verdict names: tight, loose, unknown...")
     check.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
@@ -1267,20 +1293,26 @@ def main():
     if args.command == "accept":
         accept(args.fn, args.reason)
         return
+    if not (ROOT / "bazel" / "rules.bzl").exists():
+        raise SystemExit(f"couplet: no Rattle checkout around {HERE}. Clone Couplet into rattle/playground/couplet "
+                         "of a built Rattle checkout (see Install in the README).")
+    if not shutil.which("bazel"):
+        raise SystemExit("couplet: bazel isn't on your PATH. Install bazelisk (it runs as `bazel`), then try again.")
+    crates = [(arg, find_crate(arg)) for arg in args.crates]
     settings = load_settings(args.plain)
     WORK.mkdir(exist_ok=True)
-    REPORTS.mkdir(exist_ok=True)
+    REPORTS.mkdir(parents=True, exist_ok=True)
     log = lambda text: print(text, file=sys.stderr)   # progress goes to stderr, results to stdout
     reports = []
     batch_start = time.time()
-    for crate in args.crates:
+    for crate, crate_dir in crates:
         if time.time() - batch_start > BATCH_LIMIT:
             log(f"{crate}: not started, the run is near 30 minutes")
             reports.append({"crate": crate, "functions": [], "skipped": "not started: the run was near 30 minutes"})
             continue
         log(f"{crate}:")
         start = time.time()
-        report = check_crate(Path(crate), witness=not args.no_witness, log=log)
+        report = check_crate(crate_dir, witness=not args.no_witness, log=log)
         report["seconds"] = round(time.time() - start)
         apply_ledger(report)
         reports.append(report)
@@ -1297,4 +1329,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("couplet: stopped.")

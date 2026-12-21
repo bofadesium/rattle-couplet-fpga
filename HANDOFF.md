@@ -51,11 +51,11 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   Known gap: the probe round still reads one build, so a crate with over 50 checkable functions would
   lose probes past the 100-error limit and come out DRAFT (no wrong verdict).
 
-- Published 2026-12-20 (owner approved) at https://github.com/notrabbits/rattle-couplet, from `~/Projects/rattle-couplet`, made with `git subtree split
+- Published 2026-12-20 (owner approved) at https://github.com/notrabbits/rattle-couplet, from this repo, made with `git subtree split
   --prefix=rattle/playground/couplet -b couplet-public`, then authors rewritten to the GitHub noreply
   address and the owner's name scrubbed. README, LICENSE (Apache-2.0) and NOTICE added. To publish,
   only with the owner's yes: `gh repo create notrabbits/rattle-couplet --public --source
-  ~/Projects/rattle-couplet --push`. After later changes here, redo the split and rewrite.
+  . --push`. After later changes here, redo the split and rewrite.
 
 - 0.5.1 and the adder dogfood: `playground/adder` (full adder and 4-bit ripple-carry adder over
   `bool`, specs `bit`, `nibble`, `sum4`). Log in `reports/DOGFOOD.md`. `searched_counterexamples` now
@@ -68,13 +68,16 @@ Code: `couplet.py` (run as `./couplet`). It works on copies under `work/` (gitig
   `run_all` now treats an error outside every lemma (a bad import) as a broken round.
 
 ## How to run and test
-From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_weak cases/*_fixed | sed 's|^|playground/couplet/|')`
+From Couplet's folder in a Rattle checkout: `tests/run.sh` (every case and example against
+`tests/expected.txt`, then the CLI tests; about 1.5 min). One crate: `./couplet check examples/bigger_weak`.
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
+- Resume (2026-12-20, launch pass): branch `launch-ready` is squashed into one commit on top of `no-body`,
+  not merged, not pushed. Next: the owner reviews it and the public-check list, then merges the stack.
 - Resume (2026-12-20): Couplet 0.6.0 is done and committed in the Rattle checkout (branch main, never
-  pushed there). The public copy `~/Projects/rattle-couplet` holds the same files and is 3 commits ahead of
-  GitHub (adder write-up, 0.5.1, 0.6.0 + this note); push them only with the owner's OK: `cd ~/Projects/rattle-couplet && git push`.
+  pushed there). This repo, the public copy, holds the same files and is 3 commits ahead of
+  GitHub (adder write-up, 0.5.1, 0.6.0 + this note); push them only with the owner's OK: `git push` from this repo.
 - To sync later changes into the public copy: `git format-patch -o DIR LAST..HEAD -- rattle/playground/couplet`
   in the Rattle repo, set `From:` to the noreply address, then `git am -p4 DIR/*.patch` in the public copy,
   then `diff -rq` the two folders (exclude .git, work, __pycache__, couplet.ledger.json).
@@ -99,8 +102,54 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
 - Claude Code skill (Dec 20, `skills/couplet/SKILL.md`): after any `ensures` change, run `couplet check
   --json`; show and tighten a COUPLET; never call a DRAFT tight. Tested by a fresh Sonnet agent on a copy of
   `cases/bigger_weak` (in the Rattle checkout at `playground/skill_test/`, not committed): COUPLET, then
-  tightened, then ONE-LINER, rechecked by hand. A crate path relative to Couplet's folder crashes Couplet
-  with FileNotFoundError instead of a clear message; not fixed.
+  tightened, then ONE-LINER, rechecked by hand.
+- Launch pass (branch `launch-ready`), owner's order: (1) one-line errors, done; (2) install and first run in
+  one command from a fresh clone, tested from scratch; (3) count reach blockers (no code); (4) outputs to `work/`; (5) README, examples, one test command,
+  public-check list. All five done on the branch; owner reviews.
+  Reach today is 26 of 339 (CHANGELOG 0.5.0/0.6.0); the launch list said 13 of 154, which is older.
+- Errors (step 1): `find_crate` tries a path from the current folder, Couplet's folder, then `rattle/`, and a
+  wrong path, a folder that isn't a crate, a crate outside Rattle, no Rattle checkout and no `bazel` each
+  stop with one line. A crate that doesn't build shows DRAFT with the `bazel build` command to run. Tested
+  in a dev copy at `rattle/playground/couplet_dev` (not committed), with crates in its `errtests/`.
+- Install (step 2): one command from the top of a Rattle checkout clones Couplet and checks
+  `cases/bigger_weak` and `cases/bigger_fixed`. Tested from scratch in a clean shell (`env -i`, a terminal
+  via `script`) by cloning this branch into `rattle/playground/couplet_fresh` (not committed): colored
+  table, COUPLET and ONE-LINER, 10 s; CLI tests 16/16 and the 19 cases unchanged in that clone. Open: a
+  run leaves untracked witness files in `evidence/` and reports in `reports/` (6 for the first run, 61
+  after all cases), so a stranger's `git status` isn't clean. Owner to decide whether to ignore them.
+- Reach count for step 3 (Dec 20, scan of the 339): 26 `&self` and 11 `&mut self` methods. Adding `&self`
+  would make only 1 more checkable (zlib inflate `table::Step::number`), so 26 → 27 of 339. The other 25:
+  14 return a type Couplet can't read, 11 have a `self` that isn't a plain struct of numbers or bools.
+  Bigger blockers: unit results 35 (mostly `&mut`, contract on `x.new`), floats 40 (f32 21, Floats 15,
+  f64 4), `&[u8]` parameters 21, Option 10, Result 9, Vec 9. Owner: skip `&self` before launch.
+- Step 3 count (no code): of the 21 functions whose first blocker is a `&[u8]` parameter, 15 pass every
+  other check (zlib `bytes` load/match functions, `adler32`, `Bits::refill`/`fill`, `stored_size`,
+  `write_output`, two `first_zero`); 5 also take a `&mut [u8]`, 1 a `Kernels`. Of the 35 with no result
+  (ensures, not generic), 20 have a `&mut`; 1 passes every other check (`by_hand/borrows:clear`); 10 are
+  `&mut self` of a struct Couplet can't read, 7 point at slices, Vec or Walker, 15 have no `&mut` at all.
+  "Pass every other check" means Couplet could read the function, not that it would reach a verdict.
+- Outputs (step 4): every run now writes only under `work/` (evidence, reports, attempts.log), so a run
+  never overwrites a tracked file. Fresh clone, first command, CLI tests and every case: `git status` clean.
+- Launch items (step 5): `examples/bigger_weak` and `examples/bigger_fixed`; `tests/run.sh` checks the 23
+  verdicts in `tests/expected.txt`, then the CLI tests, and fails if a verdict changes (passed in the dev
+  copy, ~1.5 min; a flipped expectation made it fail with exit 1). README rewritten in the owner's voice;
+  its reach table comes from `scan.py` plus a breakdown run on Dec 20 (165 = 35 no result + 40 floats +
+  28 Option/Result/Vec + 62 other; 61 = 60 parameters + 1 `&mut self`).
+- Public-check list (list only, nothing changed; owner decides each):
+  1. Done Dec 20: the personal line is out of CLAUDE.md (the name Peter stays, as the voice).
+  2. NOTICE says "Copyright 2026 NotAngel".
+  3. Done Dec 20: the "first to prove uniqueness" line is out of HANDOFF.
+  4. Done Dec 20: HANDOFF paths are relative (this repo, the Rattle checkout).
+  5. HANDOFF notes Claude Gold's cap and Codex's limit (tool details, not about Couplet).
+  6. Local branches: 3 old backups, 8 `backup-public-check/*`, plus merged `roadmap`, `setup`, `voice`.
+     The pre-push hook refuses every `backup-*` branch.
+  7. `work/research/` holds notes and a Codex log; ignored, not committed.
+  8. Tracked `reports/playground_couplet_cases_bigger_weak.json` says verdict "changed" (an old test
+     ledger entry leaked into it); runs no longer touch it.
+  9. Tracked `reports/` and `evidence/` have no home-folder paths (`git grep`, Dec 20).
+  10. README related-work lines (rattle-mutate both, rattle-audit, Guarantee Lab, rattle-witness, DafnyCert)
+     are from search summaries and the repos' own words; not run here.
+  11. `.claude/settings.json` is tracked (only the attribution-off block).
 
 ## Decisions
 - Repo rules live in `CLAUDE.md`: branch per change, squash for review, owner merges and pushes. No Co-Authored-By lines.
@@ -109,13 +158,25 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
 - Voice and attribution rules live in `CLAUDE.md`. `.claude/settings.json` keeps Claude attribution off.
 - Co-Authored-By lines were removed from the unpushed commits (new IDs). Old copies: branches `backup-before-trailers-main` and `backup-before-trailers-setup`.
 - `.git/hooks/pre-push` (local, untracked) lists commits and files and asks y/n; with no terminal it refuses.
+  It also refuses any `backup-*` branch and any commit with a file in `work/` (tested Dec 20 in a scratch clone).
+- Dec 20, owner's yes: the 11 unpushed commits were rewritten (new IDs) so no commit holds the CLAUDE.md
+  personal line, the "first to prove uniqueness" line or a home-folder path. Old copies: `backup-public-check/<branch>`.
+- Dec 20, owner's yes: Co-Authored-By lines stripped from all 25 commits, including the 14 already on GitHub
+  (messages, files, authors and dates otherwise unchanged; new IDs). Old copies: `backup-before-coauthor/*`.
+  GitHub still has the old 14 until the owner force-pushes `main` (see Waiting).
 - Contracts are read from Rattle's own `f-ensures`/`f-requires` (module `Rattle.CRATE.contracts`), not
   re-parsed from source: a parsing slip makes a proof fail, never pass.
 - Only top-level pub functions on u8..u64 are checked; others show as DRAFT with the reason.
 - The count line uses commas, not the spec's "·", per the owner's UI rule.
 
 ## Waiting on the owner
-- Delete the two backup branches once happy.
-- OK to push `main` of `~/Projects/rattle-couplet` to github.com/notrabbits/rattle-couplet (merged Dec 20, not pushed).
+- Review the squashed `launch-ready` commit; merge ai-contracts, couplet-skill, no-body, launch-ready in order.
+- Each public-check item above.
+- Run 3: contracts from property-style descriptions ("the result is even and at most x").
+- Reach after launch: `&[u8]` would make 15 readable, `&self` 1.
+- Push, owner only (history was rewritten, so it replaces GitHub's): `git switch main`, then
+  `git merge --ff-only launch-ready`, then `git push --force-with-lease origin main`. The hook asks y/n.
+- Delete the backup branches once happy (3 old ones, `backup-public-check/*`, `backup-before-coauthor/*`).
+- OK to push `main` of this repo to github.com/notrabbits/rattle-couplet (merged Dec 20, not pushed).
 - Whether to download any community Rattle library (`notes/libraries.md`); nothing downloaded.
 - Any external model API for proof attempts (none used; attempts so far are hand-written).
