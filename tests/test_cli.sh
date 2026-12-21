@@ -13,6 +13,7 @@ check() {  # check NAME COMMAND...: passes if the command succeeds
 }
 run() { ./couplet check --no-witness "$@" $crate 2> /dev/null; }
 
+check "--version prints the version" bash -c './couplet --version | grep -Eq "^couplet [0-9]+[.][0-9]+[.][0-9]+$"'
 run > $tmp/poetic.txt
 check "COUPLET exits 1" test "$?" -eq 1
 check "poetic name by default" grep -q "COUPLET" $tmp/poetic.txt
@@ -27,7 +28,7 @@ import json; d = json.load(open('$tmp/out.json')); assert d['crates'][0]['functi
 script -qc "./couplet check --no-witness $crate 2>/dev/null" /dev/null > $tmp/tty.txt
 check "color on a terminal" grep -q $'\x1b\\[1;38;2;224;160;48m' $tmp/tty.txt
 NO_COLOR=1 script -qc "./couplet check --no-witness $crate 2>/dev/null" /dev/null > $tmp/nocolor.txt
-check "NO_COLOR turns color off" bash -c "! grep -q $'\x1b\\[1;38' $tmp/nocolor.txt"
+check "NO_COLOR turns color off" bash -c "grep -q COUPLET $tmp/nocolor.txt && ! grep -q $'\x1b\\[1;38' $tmp/nocolor.txt"
 
 # couplet.toml in the current folder: plain names and a custom color.
 mkdir -p $tmp/cfg && printf 'plain = true\n[colors]\nloose = "#ff0000"\n' > $tmp/cfg/couplet.toml
@@ -56,6 +57,8 @@ one_line() {  # one_line NEEDLE ARGS...: couplet ARGS fails with a single line h
   [ "$?" -eq 2 ] || return 1
   [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] && printf '%s' "$out" | grep -q "$needle"
 }
+COUPLET_LEDGER=$tmp/empty.json ./couplet check "$crate" > "$tmp/witness.txt" 2>/dev/null
+check "witness bodies appear in the table" grep -q "Rattle verified bodies returning" "$tmp/witness.txt"
 check "a wrong path is one line" one_line "there is no folder" check nosuch/crate
 check "a folder that isn't a crate is one line" one_line "no BUILD.bazel" check cases
 check "a crate outside Rattle is one line" one_line "outside the Rattle checkout" check "$tmp"

@@ -72,3 +72,49 @@ class Rounds(unittest.TestCase):
         self.assertEqual(c.exit_code(mixed), 2)
         self.assertEqual(c.exit_code(mixed, no_fail=True), 0)
         self.assertEqual(c.exit_code([{"skipped": "time", "functions": []}], no_fail=True), 2)
+
+
+class Strategies(unittest.TestCase):
+    def test_level_and_leibniz(self):
+        fn, = c.read_functions("pub fn id<level l>(x: u8) -> u8 ensures { true } { x }")
+        self.assertEqual(c.ens_name(fn), "id-ensures {𝓁, 𝓁}")
+        equality = "Lift {𝓁} ((P : ℕ → Type 0) → P in_x → P res_r)"
+        proof = c.unique_leibniz(fn, equality, "Unit")
+        for h in ["hr", "hs"]:
+            self.assertIn(f"{h}.lower (λ v. in_x ≡ v)", proof)
+
+    def test_attempts(self):
+        fn, = c.read_functions("pub fn id(x: u8) -> u8 ensures { true } { x }")
+        crate = c.HERE / "cases/bigger_fixed"
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ATTEMPTS", Path(folder)):
+            path = Path(folder) / str(c.module_path(crate)).replace("/", "_").replace("-", "_") / "id.toml"
+            path.parent.mkdir()
+            path.write_text('''[[attempt]]
+body = "sorry"
+[[attempt]]
+imports = ["extra declaration"]
+body = "bad"
+[[attempt]]
+body = "omega (hr, hs)"
+[[attempt]]
+body = "over the limit"
+''')
+            banned, bad_import, allowed = c.load_attempts(crate, fn)
+        self.assertTrue(banned["refused_before_build"])
+        self.assertTrue(bad_import["refused_before_build"])
+        self.assertIsNone(allowed["refused_before_build"])
+        text, example = c.attempt_lemma(fn, allowed, 3, "Unit", "")
+        self.assertIn("res_r ≡ res_s", text)
+        self.assertTrue(text.endswith("omega (hr, hs)"))
+        self.assertIsNone(example)
+
+    def test_script_settings(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "HERE", Path(folder)):
+            config = Path(folder) / "couplet.toml"
+            with patch.object(Path, "cwd", return_value=Path(folder) / "other"):
+                config.write_text("plain = true")
+                self.assertTrue(c.load_settings(False)["plain"])
+                for text in ["[", "plain = 0", 'colors = "blue"']:
+                    config.write_text(text)
+                    with self.assertRaisesRegex(c.CoupletError, "couplet.toml"):
+                        c.load_settings(False)

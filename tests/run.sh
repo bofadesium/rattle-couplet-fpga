@@ -15,7 +15,7 @@ here = Path.cwd().resolve()                        # Couplet's folder
 prefix = str(here.relative_to(here.parent.parent)) + "/"   # e.g. playground/couplet/
 got = {}
 report = json.load(open(sys.argv[1]))
-assert report["schema_version"] == 1
+assert report["schema_version"] == 1 and report["version"]
 assert report["crates"] == json.loads(Path("work/last_run.json").read_text())
 for r in report["crates"]:
     crate = r["crate"].removeprefix(prefix)        # playground/couplet/cases/x -> cases/x
@@ -27,9 +27,12 @@ for r in report["crates"]:
             assert e["reason"] == "unsupported" and e["why"], e
             continue
         assert r["final_build"] == "passed" and e["strategy"], e
+        assert e["contract"] and len(e["hash"]) == 16 and e["strategies"], e
         if verdict == "loose":
             c = e["counterexample"]
             assert "inputs" in c and c["r"] != c["s"], e
+            if crate == "cases/sort2_weak":
+                assert set(c["r"]) == set(c["s"]) == {"lo", "hi"}, e
             assert sorted(e["witness"].values()) == ["accepted", "accepted"], e
         if verdict == "impossible":
             assert e["why"], e
