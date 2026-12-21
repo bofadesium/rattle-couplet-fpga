@@ -69,8 +69,36 @@ class Function:
 
 
 def strip_comments(text):
-    # Replace comments with spaces so that indexes still match the original text.
-    return re.sub(r"//[^\n]*", lambda m: " " * len(m.group()), text)
+    """Hide comments and literals, keeping line breaks and witness insertion points."""
+    masked = list(text)
+    start = re.compile(r"""//[^\n]*|/\*|[bc]?r(#*)"|"|'(?:\\.|[^'\\\n])'""")
+    i = 0
+    while m := start.search(text, i):
+        i = m.end()
+        if m[0] == "/*":
+            depth = 1
+            while depth and i < len(text):
+                if text.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif text.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth:
+                raise ValueError("unfinished block comment")
+        elif m[1] is not None:
+            end = '"' + m[1]
+            i = text.index(end, i) + len(end)
+        elif m[0] == '"':
+            while i < len(text) and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            if i >= len(text):
+                raise ValueError("unfinished string")
+            i += 1
+        masked[m.start():i] = re.sub(r"[^\n]", " ", text[m.start():i])
+    return "".join(masked)
 
 
 def matching_close(text, open_index, open_char, close_char):
@@ -772,7 +800,11 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     target, root = crate_target(crate_dir), root_file(crate_dir)
     if root is None:
         return {"crate": str(module_path(crate_dir)), "error": "no src/lib.rt or src/main.rt", "functions": []}
-    functions = read_crate(crate_dir, root)
+    try:
+        functions = read_crate(crate_dir, root)
+    except (ValueError, IndexError) as error:
+        return {"crate": str(module_path(crate_dir)), "target": target, "functions": [],
+                "error": f"couldn't read the source ({error})"}
     checked = [f for f in functions if not f.skip]
     results = {f.name: {"function": f.name, "verdict": "unknown", "reason": "unsupported",
                         "why": "not checked: " + f.skip} for f in functions if f.skip}
@@ -1284,7 +1316,9 @@ def show(reports, settings):
     total = len(rows)
     print(f"couplet {__version__}: {total} function{'s' * (total != 1)} in {len(reports)} crate{'s' * (len(reports) != 1)}")
     for r in reports:
-        if not r["functions"] and "skipped" not in r:
+        if "error" in r:
+            print(f"{r['crate']}: {r['error']}")
+        elif not r["functions"] and "skipped" not in r:
             print(f"{r['crate']}: no pub functions at the top of its files, so nothing to check.")
     if not rows:
         return
