@@ -151,14 +151,17 @@ s = 0
 - [rattle-audit](https://github.com/dhruvildarji/rattle-audit) lists what a reviewer still has to read in a
   proved Rattle program. Its `rattle-mutate` changes one thing at a time in a function body and asks Rattle
   to prove the result; each passing change is "a trial and no verdict".
+- [rattle-mutate](https://github.com/MacHatter1/rattle-mutate) changes a function body in a temporary copy,
+  keeps the contract, and records which edits still get past the verifier.
 - [rattle-scan](https://github.com/gsing120/rattle-scan) flags weak-looking contracts from their text
   ("Heuristics only").
 - [rattle-witness](https://github.com/burhankhatri/rattle-witness) checks contracts against concrete
   examples, with no proof checking.
 - [Guarantee Lab](https://github.com/trapperl/guarantee-lab) generates other function bodies that keep the
   written contract (mutation testing), on a Node.js interpreter.
-- For other languages: DafnyCert (arXiv 2611.15548) and MutDafny (arXiv 2511.15403) for Dafny specs, and
-  SpecAgent (arXiv 2610.05132), whose completeness probe checks that a C postcondition fixes the result.
+- For other languages: [DafnyCert](https://arxiv.org/abs/2611.15548), which asks the same uniqueness
+  question, and MutDafny (arXiv 2511.15403) for Dafny specs, and SpecAgent (arXiv 2610.05132), whose
+  completeness probe checks that a C postcondition fixes the result.
 
 What Couplet adds: for Rattle, it proves uniqueness for every input with AnTT instead of trying samples
 or mutants. When a contract is loose, it shows the exact input and two bodies that Rattle verifies. It

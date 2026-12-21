@@ -81,10 +81,19 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
 - Ideas, none started: `&self` methods, a table-unfolding strategy for `tables::distance_symbol`, attempt
   tests in `tests/test_cli.sh`, putting the adder crate in the public repo.
 
+- Push (owner, Dec 20): people are noticing Couplet; make it the go-to spec-strength tool for Rattle.
+  Competitor scan (Dec 20, local notes in `work/research/`, not committed): the closest is DafnyCert
+  (arXiv 2611.15548), the same uniqueness question for Dafny with certificates both ways. Rattle tools
+  nearby, all credited in the README: rattle-mutate, rattle-audit, Guarantee Lab, rattle-witness,
+  rattle-scan. Candidate next steps: widen reach
+  (`&self`, type generics), measure the loose rate on AI-written Rattle contracts, ship each verdict as a
+  file AnTT can recheck, a CI step.
+
 ## Decisions
-- Repo rules live in `CLAUDE.md` (branch `setup`, not merged): branch per change, squash for review, owner merges and pushes. No Co-Authored-By lines.
+- Repo rules live in `CLAUDE.md`: branch per change, squash for review, owner merges and pushes. No Co-Authored-By lines.
 - Commit author stays `notrabbits` (owner's call, Dec 20).
-- Voice and attribution rules live in `CLAUDE.md` (branch `voice`, on top of `setup`). `.claude/settings.json` keeps Claude attribution off.
+- License stays Apache-2.0 (owner's call, Dec 20; an older catch-up said MIT).
+- Voice and attribution rules live in `CLAUDE.md`. `.claude/settings.json` keeps Claude attribution off.
 - Co-Authored-By lines were removed from the unpushed commits (new IDs). Old copies: branches `backup-before-trailers-main` and `backup-before-trailers-setup`.
 - `.git/hooks/pre-push` (local, untracked) lists commits and files and asks y/n; with no terminal it refuses.
 - Contracts are read from Rattle's own `f-ensures`/`f-requires` (module `Rattle.CRATE.contracts`), not
@@ -93,8 +102,7 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
 - The count line uses commas, not the spec's "·", per the owner's UI rule.
 
 ## Waiting on the owner
-- Review and merge `setup`, then `voice`.
 - Delete the two backup branches once happy.
-- OK to push the 3 local commits of `~/Projects/rattle-couplet` to github.com/notrabbits/rattle-couplet.
+- OK to push `main` of `~/Projects/rattle-couplet` to github.com/notrabbits/rattle-couplet (merged Dec 20, not pushed).
 - Whether to download any community Rattle library (`notes/libraries.md`); nothing downloaded.
 - Any external model API for proof attempts (none used; attempts so far are hand-written).
