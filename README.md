@@ -240,3 +240,5 @@ runs the command-line tests, and fails if any verdict changes. About a minute an
 
 Apache-2.0, the same as Rattle. See [LICENSE](LICENSE) and [NOTICE](NOTICE): if you redistribute Couplet,
 keep the NOTICE.
+
+Made by Angel Linares (notrabbits).
