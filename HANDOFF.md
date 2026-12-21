@@ -72,10 +72,14 @@ From `rattle/playground/couplet`: `./couplet check --no-witness $(ls -d cases/*_
 Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate>/couplet-*.{log,antt}`.
 
 ## Next
-- Next step: none planned. Ideas: `&self` methods, a table-unfolding strategy for distance_symbol, an attempts test in test_cli.sh.
-- Plan (owner, 2026-12-20): 0.4 generics at
-  u8 (done for level generics), 0.5 submodules and impl blocks, rescan reach after each; dogfood the adder; 0.6 prover fallback
-  (ask before any API). Later, ask first: community libraries. README after that.
+- Resume (2026-12-20): Couplet 0.6.0 is done and committed in the Rattle checkout (branch main, never
+  pushed there). The public copy `~/Projects/rattle-couplet` holds the same files and is 3 commits ahead of
+  GitHub (adder write-up, 0.5.1, 0.6.0 + this note); push them only with the owner's OK: `cd ~/Projects/rattle-couplet && git push`.
+- To sync later changes into the public copy: `git format-patch -o DIR LAST..HEAD -- rattle/playground/couplet`
+  in the Rattle repo, set `From:` to the noreply address, then `git am -p4 DIR/*.patch` in the public copy,
+  then `diff -rq` the two folders (exclude .git, work, __pycache__, couplet.ledger.json).
+- Ideas, none started: `&self` methods, a table-unfolding strategy for `tables::distance_symbol`, attempt
+  tests in `tests/test_cli.sh`, putting the adder crate in the public repo.
 
 ## Decisions
 - Contracts are read from Rattle's own `f-ensures`/`f-requires` (module `Rattle.CRATE.contracts`), not
@@ -84,6 +88,6 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
 - The count line uses commas, not the spec's "·", per the owner's UI rule.
 
 ## Waiting on the owner
-- README note (agreed: "only #[total] functions are guaranteed to pass"): a non-total function can build with a contract no result meets (cases/impossible), so
-  "a function that builds always passes existence" holds only for #[total] functions.
-- Related work: links given and read; notes in `notes/related-work.md`.
+- OK to push the 3 local commits of `~/Projects/rattle-couplet` to github.com/notrabbits/rattle-couplet.
+- Whether to download any community Rattle library (`notes/libraries.md`); nothing downloaded.
+- Any external model API for proof attempts (none used; attempts so far are hand-written).
