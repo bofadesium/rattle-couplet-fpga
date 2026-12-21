@@ -125,3 +125,14 @@ body = "over the limit"
                 value = ["from M use " + text] if key == "imports" else text
                 self.assertTrue(c.refused_attempt({key: value}), (key, text))
         self.assertIsNone(c.refused_attempt({"body": "grind (hr, hs)", "imports": ["from M use lemma"]}))
+
+
+class Slices(unittest.TestCase):
+    def test_byte_inputs(self):
+        fn, = c.read_functions("pub fn size(x: & [ u8 ]) -> usize ensures { true } { 0 }")
+        self.assertIsNone(fn.skip)
+        for value in [[256], [-1], [True], ["0"], 1]:
+            attempt = {"kind": "counterexample", "inputs": {"x": value}}
+            self.assertTrue(c.refused_attempt(attempt, fn))
+        self.assertTrue(c.valid_bytes([0, 255]))
+        self.assertTrue(c.valid_bytes([]))

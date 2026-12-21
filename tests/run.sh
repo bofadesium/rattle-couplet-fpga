@@ -31,6 +31,8 @@ for r in report["crates"]:
         if verdict == "loose":
             c = e["counterexample"]
             assert "inputs" in c and c["r"] != c["s"], e
+            if e["function"] == "prefix_size":
+                assert c["inputs"]["bytes"] == [0] and {c["r"], c["s"]} == {0, 1}, e
             if crate == "cases/sort2_weak":
                 assert set(c["r"]) == set(c["s"]) == {"lo", "hi"}, e
             assert sorted(e["witness"].values()) == ["accepted", "accepted"], e

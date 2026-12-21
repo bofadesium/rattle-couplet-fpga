@@ -37,6 +37,7 @@ LAST_RUN = WORK / "last_run.json"
 # usize is 64 bits on x86-64, but a crate without `#![targets("x86_64-linux")]` must also hold at 32 bits.
 # A uniqueness proof below 2^64 covers both; a counterexample must stay below 2^32 to be real on both.
 WIDTHS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
+SLICE = "&[u8]"
 SUPPORTED = set(WIDTHS) | {"bool"}
 CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
 BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
@@ -243,6 +244,8 @@ def read_one(text, m, owner=None):
             params.append(("self", owner) if by_value else (p, "self"))
         else:
             pname, ptype = p.split(":", 1)
+            if re.fullmatch(r"\s*&\s*\[\s*u8\s*\]\s*", ptype):
+                ptype = SLICE
             params.append((pname.strip().removeprefix("mut ").strip(), ptype.strip()))
     # After the parameters: `-> T`, then clauses with braces, then the body's `{`.
     i = close_paren + 1
@@ -292,8 +295,8 @@ def read_one(text, m, owner=None):
             if ptype == "self":
                 fn.skip = f"unsupported receiver {pname}"
                 break
-            if ptype not in SUPPORTED and ptype not in STRUCTS:
-                fn.skip = f"parameter {pname}: {ptype} is not an unsigned integer, usize, bool or a struct of those"
+            if ptype != SLICE and ptype not in SUPPORTED and ptype not in STRUCTS:
+                fn.skip = f"parameter {pname}: {ptype} is unsupported"
                 break
     end = matching_close(text, body_open, "{", "}") + 1 if body_open is not None else len(text)
     return fn, end
@@ -446,6 +449,8 @@ class Lemmas:
         names = ", ".join(f"{f.cname}-ensures, {f.cname}-requires" for f in functions)
         used = sorted({Ty(t).antt for f in functions for t in [f.ret] + [t for _, t in f.params] if t in STRUCTS})
         types = f"from Rattle.{crate}.types use {', '.join(used)}\n" if used else ""
+        if any(has_slice(f) for f in functions):
+            types += "from RattleOwnership.References use RefValue\nfrom RattleGenerated.Prelude use List, [], ◌∷◌\n"
         self.text = HEADER.format(crate=crate, names=names, types=types) + "".join(i + "\n" for i in imports)
         self.imports = tuple(imports)
         self.ranges = []  # (first line, last line, key)
@@ -473,6 +478,10 @@ class Lemmas:
         return None
 
 
+def has_slice(f):
+    return any(t == SLICE for _, t in f.params)
+
+
 class Ty:
     """How a Rust type looks to AnTT: u8..u64 and usize are ℕ below 2^bits, bool is Bool, and a plain
     struct is its record in the crate's `types`, made of those."""
@@ -482,6 +491,10 @@ class Ty:
         self.fields = STRUCTS.get(rust)
         self.bound = 2 ** WIDTHS[rust] if rust in WIDTHS else None
         self.antt = STRUCT_NAMES.get(rust, rust) if self.fields else ("Bool" if rust == "bool" else "ℕ")
+
+        if rust == SLICE:
+            # Proving uniqueness for every list of naturals covers every real byte slice.
+            self.antt = "RefValue (List ℕ)"
 
     def ranges(self, name):
         """The facts that bound a value of this type, one per number in it."""
@@ -493,11 +506,15 @@ class Ty:
         """For a counterexample's literal: a usize value must fit 32 bits too."""
         if self.fields:
             return [r for f, t in self.fields for r in Ty(t).real_ranges(value[f])]
+        if self.rust == SLICE:
+            return [f"{byte} < 256" for byte in value] + [f"{2 * len(value)} < {2 ** 32}"]
         if self.rust == "usize":
             return [f"{value} < {2 ** 32}"]
         return [f"{value} < {self.bound}"] if self.bound else []
 
     def samples(self, limit=9):
+        if self.rust == SLICE:
+            return [[], [0], [1], [255], [0, 1]]
         if self.fields:
             combos = itertools.product(*[Ty(t).samples() for _, t in self.fields])
             return [dict(zip([f for f, _ in self.fields], c)) for c in itertools.islice(combos, limit)]
@@ -505,6 +522,9 @@ class Ty:
         return [0, 1, top] if self.bound else ["false", "true"]
 
     def literal(self, value):
+        if self.rust == SLICE:
+            items = " ∷ ".join([str(byte) for byte in value] + ["[]"])
+            return "record { now = " + items + " }"
         if self.fields:
             return "record { " + "; ".join(f"{f} = {Ty(t).literal(value[f])}" for f, t in self.fields) + " }"
         return str(value)
@@ -729,7 +749,8 @@ def counterexample(block, f):
     """The values in a refusal by omega, as inputs and two results. Missing numbers are 0."""
     m = re.search(r"at ((?:`[^`]+` = \d+(?:, )?)+)", block)
     rt = Ty(f.ret)
-    if not m or not (rt.bound or rt.fields):   # a bool result has its own search; a struct's bools stay false
+    # A numeric counterexample cannot tell us the contents of a slice.
+    if has_slice(f) or not m or not (rt.bound or rt.fields):
         return None
     values = dict(re.findall(r"`([^`]+)` = (\d+)", m.group(1)))
 
@@ -751,7 +772,9 @@ def searched_counterexamples(f, limit=27):
     if f.ret == "bool":
         return [{"inputs": c, "r": "true", "s": "false"} for c in candidate_inputs(f, limit)]
     ty = Ty(f.ret)
-    if not (ty.fields and has_bool(f.ret)):
+    if has_slice(f) and ty.bound:
+        return [{"inputs": c, "r": 0, "s": 1} for c in candidate_inputs(f, limit)]
+    if not (ty.fields and (has_bool(f.ret) or has_slice(f))):
         return []
     results = ty.samples()
     pairs = [(r, s) for i, r in enumerate(results) for s in results[i + 1:]
@@ -1032,7 +1055,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             done = sorted(k for k in confirmed if k[1] == f.name)
             if done:
                 cex = candidates[f.name][done[0][2]]
-                how = "sample inputs" if f.ret == "bool" else "omega counterexample"
+                how = "sample inputs" if f.ret == "bool" or has_slice(f) else "omega counterexample"
                 entry.update(verdict="loose", strategy=f"{how}, confirmed by grind",
                              counterexample=cex)
                 keep[f.name] = [done[0]]
@@ -1121,7 +1144,16 @@ def unknown_reason(failed, f):
 BANNED = re.compile(r"unproved|axiom|postulate|proved\s*=\s*false|believe|sorry|admit|trust|\?|\{!", re.I)
 
 
-def refused_attempt(a):
+def valid_bytes(value):
+    return isinstance(value, list) and all(type(b) is int and 0 <= b < 256 for b in value)
+
+
+def refused_attempt(a, f=None):
+    if f and a.get("kind") == "counterexample" and has_slice(f):
+        inputs = a.get("inputs", {})
+        for name, ty in f.params:
+            if ty == SLICE and not valid_bytes(inputs.get(name)):
+                return f"{name} needs a list of bytes"
     imports = a.get("imports", [])
     if not isinstance(imports, list) or not all(
         isinstance(i, str) and re.fullmatch(r"from [A-Za-z0-9_.]+ use [^\r\n]+", i) for i in imports
@@ -1145,7 +1177,7 @@ def load_attempts(crate_dir, f):
         return []
     found = []
     for a in tomllib.loads(path.read_text()).get("attempt", [])[:ATTEMPT_LIMIT]:
-        a["refused_before_build"] = refused_attempt(a)
+        a["refused_before_build"] = refused_attempt(a, f)
         found.append(a)
     return found
 
@@ -1178,6 +1210,8 @@ def build_witness(crate_dir, target, root, f, cex, log):
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     def equal(name, rust, value):
         ty = Ty(rust)
+        if rust == SLICE:
+            return [f"{name}.len() == {len(value)}"] + [f"{name}[{i}] == {v}" for i, v in enumerate(value)]
         if ty.fields:
             return [c for fl, t in ty.fields for c in equal(f"{name}.{fl}", t, value[fl])]
         return [f"{name} == {value}"]

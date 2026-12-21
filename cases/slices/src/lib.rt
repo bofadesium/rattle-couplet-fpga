@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+#[total]
+pub fn size(bytes: &[u8]) -> usize
+    ensures { result ≡ length bytes.now }
+{
+    bytes.len()
+}
+
+#[total]
+pub fn prefix_size(bytes: &[u8]) -> usize
+    ensures { result ≤ length bytes.now }
+{
+    bytes.len()
+}

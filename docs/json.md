@@ -38,6 +38,7 @@ ran out of time. `undecided` means the checks ran without settling the question.
 
 A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers,
 booleans are the strings `"true"` and `"false"`, and structs are objects keyed by field.
+A byte slice is an array of integers from 0 to 255.
 When requested, `witness` maps each printed result to `accepted` or `refused` for the patched body.
 The confirming lemma is required even with `--no-witness`.
 

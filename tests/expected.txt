@@ -24,3 +24,5 @@ cases/vacuous never impossible
 examples/bigger_fixed bigger tight
 examples/bigger_weak bigger loose
 cases/draft identity unknown
+cases/slices size tight
+cases/slices prefix_size loose
