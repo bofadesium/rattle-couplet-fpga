@@ -416,11 +416,11 @@ class Lemmas:
         self.ranges.append((first, self.text.count("\n"), key))
         self.texts[key] = text
 
-    def after(self, line):
-        """A new file with only the lemmas that start after this line."""
+    def without(self, failed):
+        """A new file with only the lemmas without a reported failure."""
         rest = Lemmas(self.crate, self.functions, self.imports)
-        for first, _, key in self.ranges:
-            if first > line:
+        for _, _, key in self.ranges:
+            if key not in failed:
                 rest.add(key, self.texts[key])
         return rest
 
@@ -792,30 +792,29 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         return ok, output, errors, outside
 
     def run_all(lemmas, label):
-        """Build, and return each lemma's errors, and whether the build broke outside Couplet.antt.
-        AnTT prints at most 100 errors, so the lemmas after the last one shown are built again, until
-        every lemma has had its answer. A lemma no build answered is never counted as proved."""
+        """A failed build needs located errors and a count before we can use its answers."""
         failed, round_ = {}, 1
         while True:
             ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}")
             if outside or output.startswith("TIMEOUT"):
                 return failed, True
-            mine = [(line, block) for path, line, block in errors if path.endswith("Couplet.antt")]
-            if any(lemmas.key_at(line) is None for line, _ in mine):
-                return failed, True   # an error outside every lemma (an import): no lemma was checked
-            for line, block in mine:
-                key = lemmas.key_at(line)
-                if key:
-                    failed.setdefault(key, []).append(block)
+            if ok:
+                return failed, False
             total = re.search(r"found (\d+) errors?", output)
-            if not total or int(total.group(1)) <= len(errors):
+            if not errors or not total or int(total.group(1)) < len(errors):
+                return failed, True
+            for _, line, block in errors:
+                key = lemmas.key_at(line)
+                if key is None:  # An import or another error outside the lemmas.
+                    return failed, True
+                failed.setdefault(key, []).append(block)
+            if int(total.group(1)) == len(errors):
                 return failed, False
-            rest = lemmas.after(max((line for line, _ in mine), default=0))
-            if not rest.ranges:   # can't tell which lemmas the unprinted errors were in: trust none
-                for _, _, key in lemmas.ranges:
-                    failed.setdefault(key, []).append("AnTT stopped printing errors before this lemma")
+            # AnTT caps the error list. Retry every unanswered lemma, in case errors came out of order.
+            lemmas = lemmas.without(failed)
+            if not lemmas.ranges:
                 return failed, False
-            lemmas, round_ = rest, round_ + 1
+            round_ += 1
 
     # 1. Probe: what does each contract compute to?
     lemmas = Lemmas(crate_name, checked)
