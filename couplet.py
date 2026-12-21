@@ -770,7 +770,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         return {"crate": str(module_path(crate_dir)), "error": "no src/lib.rt or src/main.rt", "functions": []}
     functions = read_crate(crate_dir, root)
     checked = [f for f in functions if not f.skip]
-    results = {f.name: {"function": f.name, "verdict": "unknown", "why": "not checked: " + f.skip} for f in functions if f.skip}
+    results = {f.name: {"function": f.name, "verdict": "unknown", "reason": "unsupported",
+                        "why": "not checked: " + f.skip} for f in functions if f.skip}
     crate_name = target
     report = {"crate": str(module_path(crate_dir)), "target": target, "functions": []}
     if not checked:
@@ -791,29 +792,40 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         outside = [e for e in errors if not e[0].endswith("Couplet.antt")]
         return ok, output, errors, outside
 
+    interrupted = {}
+
     def run_all(lemmas, label):
+        failed, reason = collect_errors(lemmas, label)
+        if reason:
+            for _, _, key in lemmas.ranges:
+                interrupted[key[1]] = reason
+        return failed, reason
+
+    def collect_errors(lemmas, label):
         """A failed build needs located errors and a count before we can use its answers."""
         failed, round_ = {}, 1
         while True:
             ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}")
-            if outside or output.startswith("TIMEOUT"):
-                return failed, True
+            if output.startswith("TIMEOUT"):
+                return failed, "timeout"
+            if outside:
+                return failed, "build"
             if ok:
-                return failed, False
+                return failed, None
             total = re.search(r"found (\d+) errors?", output)
             if not errors or not total or int(total.group(1)) < len(errors):
-                return failed, True
+                return failed, "build"
             for _, line, block in errors:
                 key = lemmas.key_at(line)
                 if key is None:  # An import or another error outside the lemmas.
-                    return failed, True
+                    return failed, "build"
                 failed.setdefault(key, []).append(block)
             if int(total.group(1)) == len(errors):
-                return failed, False
+                return failed, None
             # AnTT caps the error list. Retry every unanswered lemma, in case errors came out of order.
             lemmas = lemmas.without(failed)
             if not lemmas.ranges:
-                return failed, False
+                return failed, None
             round_ += 1
 
     # 1. Probe: what does each contract compute to?
@@ -824,11 +836,12 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     # The probes are wrong on purpose, so AnTT must refuse them. A passing build means that this crate's
     # proofs aren't checked (as with `proved = False`), and then no lemma would mean anything.
     if outside or output.startswith("TIMEOUT") or ok:
-        reason = (f"the crate doesn't build; see why with: bazel build //{module_path(crate_dir)}:{target}" if outside else
-                  "over the 10 minute limit for one crate" if not ok else
-                  "its proofs aren't checked (the deliberately wrong probes passed)")
+        why = (f"the crate doesn't build; see why with: bazel build //{module_path(crate_dir)}:{target}" if outside else
+               "over the 10 minute limit for one crate" if not ok else
+               "its proofs aren't checked (the deliberately wrong probes passed)")
         for f in checked:
-            results[f.name] = {"function": f.name, "verdict": "unknown", "why": reason}
+            results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
+                               "reason": "timeout" if output.startswith("TIMEOUT") else "build"}
         report["functions"] = list(results.values())
         report["log"] = str(copy / "couplet-probe.log")
         return report
@@ -840,7 +853,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 and lemmas.key_at(line) and "computed as far as they go" not in b]
         first = next((line for line in output.splitlines() if line.startswith("ERROR")), "no AnTT answer")
         for f in checked:
-            results[f.name] = {"function": f.name, "verdict": "unknown",
+            results[f.name] = {"function": f.name, "verdict": "unknown", "reason": "build",
                                "why": ("AnTT couldn't state the lemma: " + antt[0][:150]) if antt
                                else "the copy doesn't build: " + first[:160]}
         report["functions"] = list(results.values())
@@ -978,11 +991,16 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                              counterexample=cex)
                 keep[f.name] = [done[0]]
             else:
+                reason = interrupted.get(f.name, "undecided")
                 why = unknown_reason(failed, f)
+                if reason == "timeout":
+                    why = "over the 10 minute limit for one crate"
+                elif reason == "build":
+                    why = "a proof build failed without a complete answer"
                 tried = [n for (g, n) in attempts if g is f]
-                if tried:
+                if tried and reason == "undecided":
                     why += f"; {len(tried)} proof attempt{'s' if len(tried) > 1 else ''} refused (see the attempt log)"
-                entry.update(verdict="unknown", why=why)
+                entry.update(verdict="unknown", reason=reason, why=why)
                 keep[f.name] = []
         if entry["verdict"] in ("tight", "loose"):
             entry["existence"] = "holds: total and verified" if f.total else "not refuted at 0, 1 and max"
@@ -1028,8 +1046,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         why = ("over the 10 minute limit for one crate" if output.startswith("TIMEOUT")
                else "the final build of the winning proofs failed")
         for f in checked:
-            results[f.name].update(verdict="unknown", why=why)
-            results[f.name].pop("counterexample", None)
+            results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
+                               "reason": "timeout" if output.startswith("TIMEOUT") else "build"}
     elif witness:
         for f in checked:
             if results[f.name]["verdict"] == "loose":
@@ -1229,6 +1247,8 @@ def show_value(v):
 
 
 def detail_of(e):
+    if e["verdict"] == "unknown":
+        return f"{e['reason']}: {e['why']}"
     if "counterexample" in e:
         c = e["counterexample"]
         ins = " ".join(f"{k}={show_value(v)}" for k, v in c["inputs"].items()) or "(no inputs)"
