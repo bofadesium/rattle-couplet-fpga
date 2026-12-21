@@ -1259,10 +1259,18 @@ def load_settings(plain_flag):
     settings = {"plain": False, "colors": {}}
     for place in [Path.cwd() / "couplet.toml", HERE / "couplet.toml"]:
         if place.exists():
-            with open(place, "rb") as f:
-                found = tomllib.load(f)
-            settings["plain"] = bool(found.get("plain", False))
-            settings["colors"] = found.get("colors", {})
+            try:
+                found = tomllib.loads(place.read_text(encoding="utf-8"))
+            except (tomllib.TOMLDecodeError, UnicodeError) as error:
+                raise CoupletError(f"couplet: can't read {place}: {str(error).splitlines()[0]}") from error
+            plain, colors = found.get("plain", False), found.get("colors", {})
+            if not isinstance(plain, bool):
+                raise CoupletError(f"couplet: {place} needs true or false for plain")
+            if not isinstance(colors, dict) or not all(
+                isinstance(value, str) and re.fullmatch(r"#?[0-9a-fA-F]{6}", value) for value in colors.values()
+            ):
+                raise CoupletError(f"couplet: use [colors] with values like \"#ff0000\" in {place}")
+            settings.update(plain=plain, colors=colors)
             break
     if plain_flag:
         settings["plain"] = True
