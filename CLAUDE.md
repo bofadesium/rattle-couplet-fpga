@@ -8,7 +8,8 @@ A spec-strength checker for Anthropic's Rattle. For each function it asks: can t
 ## Never
 - Never push. Never force-push. Never commit directly to main.
 - Never claim ONE-LINER without a proof AnTT checked, or COUPLET without the confirming lemma.
-- Never put secrets, local paths, or personal info in commits.
+- Never put secrets, local paths, or personal info in commits. One exception: the credit line at the end of
+  README.md. Don't add the owner's name anywhere else.
 
 ## Every change
 1. Work on a branch named for the change (e.g. bool-results, structs).
