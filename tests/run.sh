@@ -14,10 +14,25 @@ from pathlib import Path
 here = Path.cwd().resolve()                        # Couplet's folder
 prefix = str(here.relative_to(here.parent.parent)) + "/"   # e.g. playground/couplet/
 got = {}
-for r in json.load(open(sys.argv[1]))["crates"]:
+report = json.load(open(sys.argv[1]))
+assert report["schema_version"] == 1
+assert report["crates"] == json.loads(Path("work/last_run.json").read_text())
+for r in report["crates"]:
     crate = r["crate"].removeprefix(prefix)        # playground/couplet/cases/x -> cases/x
     for e in r["functions"]:
-        got[(crate, e["function"])] = e["verdict"]
+        verdict = e["verdict"]
+        got[(crate, e["function"])] = verdict
+        assert e["name"], e
+        if verdict == "unknown":
+            assert e["reason"] == "unsupported" and e["why"], e
+            continue
+        assert r["final_build"] == "passed" and e["strategy"], e
+        if verdict == "loose":
+            c = e["counterexample"]
+            assert "inputs" in c and c["r"] != c["s"], e
+            assert sorted(e["witness"].values()) == ["accepted", "accepted"], e
+        if verdict == "impossible":
+            assert e["why"], e
 want = {}
 for line in open("tests/expected.txt"):
     if line.strip() and not line.startswith("#"):
@@ -36,8 +51,10 @@ print(f"{ok} of {len(want)} verdicts as expected")
 sys.exit(1 if bad else 0)
 PY
 verdicts=$?
+python3 -m unittest discover -s tests
+units=$?
 echo
 tests/test_cli.sh
 cli=$?
 rm -rf "$tmp"
-[ $verdicts -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }
+[ $verdicts -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }

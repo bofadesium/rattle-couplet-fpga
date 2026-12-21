@@ -14,6 +14,7 @@ check() {  # check NAME COMMAND...: passes if the command succeeds
 run() { ./couplet check --no-witness "$@" $crate 2> /dev/null; }
 
 run > $tmp/poetic.txt
+check "COUPLET exits 1" test "$?" -eq 1
 check "poetic name by default" grep -q "COUPLET" $tmp/poetic.txt
 check "no color when output is not a terminal" bash -c "! grep -q $'\x1b\\[' $tmp/poetic.txt"
 run --plain > $tmp/plain.txt
@@ -38,12 +39,14 @@ check "couplet.toml sets a color" grep -q $'\x1b\\[1;38;2;255;0;0m' $tmp/cfg.txt
 ./couplet accept bigger --reason "test: loose on purpose" > /dev/null
 check "accept writes the ledger" grep -q "loose on purpose" $COUPLET_LEDGER
 run > $tmp/accepted.txt
+check "FREE VERSE exits 0" test "$?" -eq 0
 check "accepted shows FREE VERSE" grep -q "FREE VERSE" $tmp/accepted.txt
 python3 -c "
 import json; p = '$COUPLET_LEDGER'; d = json.load(open(p))
 for v in d.values(): v['hash'] = '0000'
 json.dump(d, open(p, 'w'))"
 run > $tmp/changed.txt
+check "REVISED exits 1" test "$?" -eq 1
 check "a changed contract shows REVISED" grep -q "REVISED" $tmp/changed.txt
 check "accept refuses a function that isn't loose" bash -c "! ./couplet accept nosuchfn --reason x"
 
@@ -57,6 +60,18 @@ check "a wrong path is one line" one_line "there is no folder" check nosuch/crat
 check "a folder that isn't a crate is one line" one_line "no BUILD.bazel" check cases
 check "a crate outside Rattle is one line" one_line "outside the Rattle checkout" check "$tmp"
 check "a path from Couplet's folder works" bash -c "COUPLET_LEDGER=$tmp/empty.json ./couplet check --no-witness cases/bigger_weak 2>/dev/null | grep -q COUPLET"
+
+status_is() {
+  local expected=$1
+  shift
+  ./couplet check --no-witness "$@"
+  [ "$?" -eq "$expected" ]
+}
+check "ONE-LINER exits 0" status_is 0 cases/bigger_fixed
+check "WRITER'S BLOCK exits 2" status_is 2 cases/impossible
+check "DRAFT exits 2" status_is 2 cases/draft
+check "bad path exits 2 even with --no-fail" status_is 2 --no-fail nosuch/crate
+check "--no-fail keeps the report and exits 0" status_is 0 --no-fail cases/draft
 
 rm -rf "$tmp"
 echo "$failures failed"

@@ -1,0 +1,74 @@
+"""Feed build failures to the real verdict logic without crashing Bazel."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import couplet as c
+
+
+def errors(text, prefix, total=None):
+    lines = [i for i, line in enumerate(text.splitlines(), 1) if line.startswith(prefix)]
+    assert lines
+    blocks = "".join(f"error: refused\n --> Couplet.antt:{i}:1\n" for i in lines)
+    return blocks + f"found {total or len(lines)} errors"
+
+
+class Rounds(unittest.TestCase):
+    def check(self, *rounds, requires="Unit"):
+        self.builds = []
+
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            self.builds.append(text)
+            if len(self.builds) == 1:
+                output = errors(text, "couplet-probe")
+                refusal = f"computed as far as they go, the two types are `⊥` (expected) and `{requires}` (found)"
+                return False, output.replace("refused", refusal), 0
+            response = rounds[len(self.builds) - 2]
+            if callable(response):
+                response = response(text)
+            return response is None, response or "", 0
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)):
+            with patch.object(c, "bazel_build", build):
+                report = c.check_crate(c.HERE / "cases/bigger_fixed", witness=False, log=lambda _: None)
+        return report["functions"][0]
+
+    def test_draft(self):
+        refused = lambda text: errors(text, "couplet-unique")
+        missing_count = lambda text: refused(text).split("found")[0]
+        for output, reason in [("crash", "build"), (missing_count, "build"), ("TIMEOUT", "timeout"),
+                               (refused, "undecided")]:
+            with self.subTest(output=output):
+                entry = self.check(output, None)
+                self.assertEqual(entry["verdict"], "unknown")
+                self.assertEqual(entry["reason"], reason)
+                self.assertIn(reason, c.detail_of(entry))
+
+    def test_truncated_errors_retry_earlier_lemmas(self):
+        last = lambda text: errors(text, "couplet-unique", total=2)
+        first = lambda text: errors(text, "couplet-vacuous")
+        entry = self.check(last, first, None, requires="P")
+        self.assertIn("couplet-vacuous", self.builds[2])
+        self.assertNotIn("couplet-unique", self.builds[2])
+        self.assertEqual(entry["reason"], "undecided")
+
+    def test_final_failure(self):
+        entry = self.check(None, "crash")
+        self.assertEqual(entry["reason"], "build")
+        self.assertNotIn("strategy", entry)
+
+    def test_parser(self):
+        source = """/* /* nested */ pub fn hidden() {} */
+        pub fn first() -> u8 ensures { true } { let s = "//{"; let c = '}'; 0 }
+        pub fn last() -> (u8, u8) ensures { true } { (1, 1) }"""
+        first, last = c.read_functions(source)
+        self.assertEqual(source[first.body_open], "{")
+        self.assertIn("(u8, u8)", last.skip)
+
+    def test_batch(self):
+        mixed = [{"functions": [{"verdict": "unknown"}, {"verdict": "loose"}]}]
+        self.assertEqual(c.exit_code(mixed), 2)
+        self.assertEqual(c.exit_code(mixed, no_fail=True), 0)
+        self.assertEqual(c.exit_code([{"skipped": "time", "functions": []}], no_fail=True), 2)
