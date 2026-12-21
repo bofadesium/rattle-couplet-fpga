@@ -22,6 +22,8 @@ Experiments keep their freeze commit separate; don't squash it.
 
 After every step, update HANDOFF.md: what's done, what's in progress, the exact next command, open questions. Another agent must be able to resume from it alone.
 
+Codex does most coding work. Claude Code reviews and picks up from HANDOFF.md. Check HANDOFF.md against the latest commits before starting, and update it after every step.
+
 ## Releases
 When I say "release X.Y": update CHANGELOG.md with a short human note (what Couplet can now check, what it found, what it can't do yet), bump the version, tag vX.Y, and show me everything before I push.
 
