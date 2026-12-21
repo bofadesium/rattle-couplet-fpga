@@ -513,14 +513,14 @@ class Ty:
         if self.fields:
             return [r for f, t in self.fields for r in Ty(t).real_ranges(value[f])]
         if self.rust == SLICE:
-            return [f"{byte} < 256" for byte in value] + [f"{2 * len(value)} < {2 ** 32}"]
+            return [f"{byte} < 256" for byte in sorted(set(value))] + [f"{2 * len(value)} < {2 ** 32}"]
         if self.rust == "usize":
             return [f"{value} < {2 ** 32}"]
         return [f"{value} < {self.bound}"] if self.bound else []
 
     def samples(self, limit=9):
         if self.rust == SLICE:
-            return [[], [0], [1], [255], [0, 1]]
+            return [[], [0], [1], [255], [0, 1], [0] * 8, [0] * 16, [0] * 32]
         if self.fields:
             combos = itertools.product(*[Ty(t).samples() for _, t in self.fields])
             return [dict(zip([f for f, _ in self.fields], c)) for c in itertools.islice(combos, limit)]
@@ -835,8 +835,11 @@ def impossible_lemma(f, at, req_text, tag):
 
 
 def candidate_inputs(f, limit=27):
-    choices = [Ty(t).samples() for _, t in f.params]
-    return [dict(zip([p for p, _ in f.params], combo)) for combo in itertools.islice(itertools.product(*choices), limit)]
+    # The last parameter varies fastest. Try longer slices before using up the budget on offsets.
+    params = sorted(f.params, key=lambda param: param[1] == SLICE)
+    names = [p for p, _ in params]
+    choices = [Ty(t).samples() for _, t in params]
+    return [dict(zip(names, combo)) for combo in itertools.islice(itertools.product(*choices), limit)]
 
 
 # ---------------------------------------------------------------- one crate
@@ -1226,12 +1229,10 @@ def build_witness(crate_dir, target, root, f, cex, log):
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     def equal(name, rust, value):
         ty = Ty(rust)
-        if rust == SLICE:
-            return [f"{name}.len() == {len(value)}"] + [f"{name}[{i}] == {v}" for i, v in enumerate(value)]
         if ty.fields:
             return [c for fl, t in ty.fields for c in equal(f"{name}.{fl}", t, value[fl])]
         return [f"{name} == {value}"]
-    test = " && ".join(c for p, t in f.params for c in equal(p, t, cex["inputs"][p])) or "true"
+    test = " && ".join(c for p, t in f.params if t != SLICE for c in equal(p, t, cex["inputs"][p]))
     rt = Ty(f.ret)
     outcome = {}
     for which in ["r", "s"]:
@@ -1243,7 +1244,13 @@ def build_witness(crate_dir, target, root, f, cex, log):
             # Return a prefix borrowed from an input with these exact bytes.
             source_name = next((p for p, t in f.params if t == SLICE and cex["inputs"][p][:len(value)] == value), None)
             literal = f"{source_name}.split_at({len(value)}).0" if source_name else f"&{value}"
-        patch = f" if {test} {{ return {literal}; }}"
+        patch = f" return {literal};"
+        if test or not f.params:
+            patch = f" if {test or 'true'} {{{patch} }}"
+        # A slice pattern checks length and contents without adding a call named len to the proof.
+        for p, t in f.params:
+            if t == SLICE:
+                patch = f" if let {cex['inputs'][p]} = {p} {{{patch} }}"
         patched = source[:f.body_open + 1] + patch + source[f.body_open + 1:]
         (copy / "src" / f.file).write_text(patched)
         (copy / "proofs" / "Couplet.antt").write_text(

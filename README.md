@@ -93,6 +93,8 @@ COUPLET = "#e0a030"
 ## What it checks
 
 - **Results and parameters:** unsigned integers (`u8` to `u64`, `usize`), `bool`, and plain structs of those.
+- **Byte slices** can be parameters or results. For `&[u8]`, Couplet compares the bytes in order.
+  It tries small inputs and zero-filled slices up to 32 bytes. A uniqueness proof covers every length.
 - **Where:** public functions at the top level of each module file, and methods that take `self` by value.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
 - **Existence:** for every input `requires` allows, at least one result must meet `ensures`. Only
@@ -104,7 +106,7 @@ COUPLET = "#e0a030"
 | Verdict | Plain name | Meaning |
 |---|---|---|
 | WRITER'S BLOCK | impossible | Some allowed input has no result that meets the contract, or `requires` contradicts itself. |
-| COUPLET | loose | Two different results pass for one input. Shown with the input, both results and two verified bodies. |
+| COUPLET | loose | Two different results pass for one input. Couplet shows both results and reports which witness bodies Rattle verified. |
 | REVISED | changed | You accepted this one as loose, and its contract has changed since. |
 | DRAFT | unknown | Couplet couldn't decide, and says why. Not a pass. |
 | FREE VERSE | accepted | Loose on purpose: you accepted it, with a reason. |
@@ -114,12 +116,17 @@ The report is sorted worst first, in that order.
 
 ## What it found
 
-On Rattle's own tests and examples (see [reports/MILESTONE6.md](reports/MILESTONE6.md)), 26 of 339 public
-functions are in reach today. 23 are ONE-LINER, among them 10 zlib functions. Two are loose.
+In the [milestone 6 run](reports/MILESTONE6.md), Couplet could read 26 of 339 public
+functions in Rattle's tests and examples. 23 were ONE-LINER, among them 10 zlib functions. Two were loose.
 zlib's `equal_bytes` is probably a real gap ([rattle#1505](https://github.com/anthropics/rattle/issues/1505)):
 it says the first `result` bytes are equal but not that `result` is the largest such count (at a=0, b=256
 both 0 and 1 pass). `tests/programs/by_hand/clauses::small` is loose on purpose: it promises only
-`result < 5` to demo ghost parameters. One is DRAFT. A run on a full adder and a 4-bit adder is in [reports/DOGFOOD.md](reports/DOGFOOD.md).
+`result < 5` to demo ghost parameters. One was DRAFT. A run on a full adder and a 4-bit adder is in [reports/DOGFOOD.md](reports/DOGFOOD.md).
+
+With byte slices, Couplet finds five more COUPLETs in zlib's `bytes` crate. Give `match8` eight
+zeroes and compare position 0 with itself. Both 0 and 1 pass. The contract asks for matching
+bytes and a bound. It never asks for the longest match. `match16`, `match32`, `match_about` and
+`extend_match` also allow both answers on sample inputs.
 
 ## Contracts an AI wrote
 
@@ -154,26 +161,17 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-Reach is 26 of 339 public functions in Rattle's tests and examples. The rest stop at the first thing
-Couplet can't read:
+On Rattle's tests and examples, `python3 scan.py` reads 41 of 350 public functions.
+The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
-| A result type Couplet can't read | 165 |
-| ↳ no result at all (mostly `&mut` methods, whose contract is about `x.new`) | 35 |
-| ↳ floats (`f32` 21, a `Floats` type 15, `f64` 4) | 40 |
-| ↳ `Option` 10, `Result` 9, `Vec` 9 | 28 |
-| ↳ other types | 62 |
-| A parameter Couplet can't read | 61 |
-| ↳ `&[u8]` slices | 21 |
+| Unsupported result | 165 |
 | No `ensures` | 58 |
+| Unsupported parameter | 33 |
 | Generic over a type | 29 |
-
-Of the 21 stopped by `&[u8]`, 15 pass every other check, mostly zlib, so slices are the next step.
-Passing the other checks means Couplet could read them, not that each would get a verdict. `&self` methods
-would add 1.
-
-Also:
+| `&self` or `&mut self` | 13 |
+| `async` or `unsafe` function | 11 |
 
 - zlib's `tables::distance_symbol` is DRAFT: its contract uses a table lookup that no strategy or attempt
   has unfolded yet.
@@ -185,8 +183,8 @@ Also:
 ## How it decides
 
 It reads each contract from what Rattle generates, not from your source text. Then it tries to prove
-uniqueness by `omega`, by splitting each `⊎` with `omega` in each case, by `grind` when a `bool` is
-involved, and by reading a "has every property of" contract as an equation. Counterexamples come from
+uniqueness by `omega`, by splitting each `⊎` with `omega` in each case, by `grind` for booleans
+and slices, and by reading a "has every property of" contract as an equation. Counterexamples come from
 `omega`'s failed attempts or sample inputs, and each is confirmed by its own lemma before it counts. A final
 build with only the winning proofs must pass, or every verdict in that crate becomes DRAFT. It also checks
 existence, as above.

@@ -136,3 +136,10 @@ class Slices(unittest.TestCase):
             self.assertTrue(c.refused_attempt(attempt, fn))
         self.assertTrue(c.valid_bytes([0, 255]))
         self.assertTrue(c.valid_bytes([]))
+
+    def test_slice_lengths_vary_before_offsets(self):
+        source = "pub fn count(s: &[u8], a: usize, b: usize) -> usize ensures { true } { 0 }"
+        fn, = c.read_functions(source)
+        samples = c.candidate_inputs(fn)
+        self.assertIn({"s": [0] * 32, "a": 0, "b": 0}, samples)
+        self.assertLessEqual(len(samples), 27)
