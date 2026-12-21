@@ -118,3 +118,10 @@ body = "over the limit"
                     config.write_text(text)
                     with self.assertRaisesRegex(c.CoupletError, "couplet.toml"):
                         c.load_settings(False)
+
+    def test_attempt_filter(self):
+        for text in ["SoRrY", "ADMIT", "aXiOm", "Trust_me", "proved=FALSE", "?", "{! term !}", "ok\nextra = bad"]:
+            for key in ["body", "unfolding", "imports"]:
+                value = ["from M use " + text] if key == "imports" else text
+                self.assertTrue(c.refused_attempt({key: value}), (key, text))
+        self.assertIsNone(c.refused_attempt({"body": "grind (hr, hs)", "imports": ["from M use lemma"]}))

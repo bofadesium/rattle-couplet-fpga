@@ -195,9 +195,9 @@ existence, as above.
 
 When every strategy fails, Couplet tries the proof attempts in `attempts/<crate>/<contract name>.toml`,
 at most 3 per function. An attempt is either a proof body for Couplet's own uniqueness statement, or a
-counterexample that Couplet's own confirm lemma checks, so an attempt can't change what is proved. Words
-like `unproved` or `axiom`, and imports other than plain `from .. use ..` lines, are refused before
-building. Every attempt and AnTT's answer goes to `work/attempts.log`. An accepted attempt counts only if
+counterexample that Couplet's own confirm lemma checks, so an attempt can't change what is proved. Keep the
+body and unfolding to one line each. Imports are plain `from .. use ..` lines. Couplet refuses
+holes and words like `unproved` or `axiom` in any case before building. Every attempt and AnTT's answer goes to `work/attempts.log`. An accepted attempt counts only if
 the final build passes. The attempts so far are in `attempts/`; no model API is called.
 
 ```toml

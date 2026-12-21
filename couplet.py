@@ -1118,7 +1118,21 @@ def unknown_reason(failed, f):
 
 # ---------------------------------------------------------------- proof attempts for DRAFT
 
-BANNED = ("unproved", "axiom", "postulate", "proved = False", "believe", "sorry", "trust_me")
+BANNED = re.compile(r"unproved|axiom|postulate|proved\s*=\s*false|believe|sorry|admit|trust|\?|\{!", re.I)
+
+
+def refused_attempt(a):
+    imports = a.get("imports", [])
+    if not isinstance(imports, list) or not all(
+        isinstance(i, str) and re.fullmatch(r"from [A-Za-z0-9_.]+ use [^\r\n]+", i) for i in imports
+    ):
+        return "an import isn't a plain `from .. use ..` line"
+    for part in [a.get("body", ""), a.get("unfolding", ""), *imports]:
+        if not isinstance(part, str) or len(part.splitlines()) > 1 or "\r" in part or "\n" in part:
+            return "each proof body, unfolding and import must fit on one line"
+        if bad := BANNED.search(part):
+            return f"uses {bad[0]}"
+    return None
 
 
 def load_attempts(crate_dir, f):
@@ -1131,10 +1145,7 @@ def load_attempts(crate_dir, f):
         return []
     found = []
     for a in tomllib.loads(path.read_text()).get("attempt", [])[:ATTEMPT_LIMIT]:
-        text = " ".join(str(a.get(k, "")) for k in ("body", "unfolding")) + " ".join(a.get("imports", []))
-        bad = [w for w in BANNED if w in text]
-        imports_ok = all(re.fullmatch(r"from [A-Za-z0-9_.]+ use [^\n]+", i) for i in a.get("imports", []))
-        a["refused_before_build"] = (f"uses {bad[0]}" if bad else None) or (None if imports_ok else "an import isn't a plain `from .. use ..` line")
+        a["refused_before_build"] = refused_attempt(a)
         found.append(a)
     return found
 
