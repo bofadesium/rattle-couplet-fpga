@@ -1,7 +1,7 @@
 # 20 contracts an AI wrote
 
-When an AI writes the contracts, how many come back loose? On this set: none, whether or not it saw the
-bodies.
+When an AI writes the contracts, how many come back loose when they shouldn't? Over three runs: none.
+Runs 1 and 2 are below; run 3, where the descriptions list properties, is at the end.
 
 | Verdict | Count |
 |---|---|
@@ -98,5 +98,73 @@ Every contract pins the result with `≡`, now taken from the description: 18 wh
 field. One added a
 `requires`: `clamp` asks for `lo ≤ hi`, and it is tight under that. A likely reason for the style: the guide's
 own example is `result ≡ specs.larger x y`. These descriptions also each name one answer. Loose contracts are
-more likely where the writer describes a property instead of the answer, or in larger functions. Neither
-was tested here.
+more likely where the writer describes a property instead of the answer, or in larger functions. Run 3 tests
+the first.
+
+## Run 3: properties instead of answers
+
+Run 2's descriptions each named one answer. This time each description lists properties
+(`run3/functions.json`), written and committed before any contract existed:
+
+- **10 pinned.** The properties allow exactly one answer, if every word counts: "the largest even number
+  that is at most `x`".
+- **10 open.** Many answers are honestly allowed: "any even number that is at most `x`". Five of these
+  are a pinned one with its pinning words swapped for "any".
+
+Same writer and the same prompt as run 2, around the new list (`run3/prompt.txt`), with `{ ... }` for the
+bodies. All 20 bodies build with no contract; one, `any_smaller`, was changed before any contract so it
+doesn't underflow at 0.
+
+| Verdict | Pinned | Open |
+|---|---|---|
+| ONE-LINER (tight) | 10 | 0 |
+| COUPLET (loose) | 0 | 10 |
+| DRAFT (unknown) | 0 | 0 |
+| Didn't build | 0 | 0 |
+
+**0 of the 10 pinned came out COUPLET.** Every open one did, as it should: those contracts say what the
+description says, and the description allows many answers.
+
+| Function | Kind | Contract the AI wrote | Verdict | Input, two results |
+|---|---|---|---|---|
+| `largest_even_at_most` | pinned | `ensures { result + x % 2 ≡ x }` | ONE-LINER | |
+| `round_up_to_4` | pinned | `ensures { result ≡ (x + 3) / 4 * 4 }` | ONE-LINER | |
+| `largest_multiple_of_3_at_most` | pinned | `ensures { result ≡ x / 3 * 3 }` | ONE-LINER | |
+| `least_upper` | pinned | `ensures { result ≡ max x y }` | ONE-LINER | |
+| `greatest_lower` | pinned | `ensures { result ≡ min x y }` | ONE-LINER | |
+| `half_down` | pinned | `ensures { result ≡ x / 2 }` | ONE-LINER | |
+| `half_up` | pinned | `ensures { result ≡ (x + 1) / 2 }` | ONE-LINER | |
+| `shortfall` | pinned | `ensures { result ≡ x - y }` | ONE-LINER | |
+| `closest_in_range` | pinned | `requires { lo ≤ hi }`<br>`ensures { result ≡ min hi (max lo x) }` | ONE-LINER | |
+| `next_multiple_of_5` | pinned | `ensures { result ≡ (x / 5 + 1) * 5 }` | ONE-LINER | |
+| `any_even_at_most` | open | `ensures { result % 2 ≡ 0 × result ≤ x }` | COUPLET | x=2: 2 and 0 |
+| `any_upper` | open | `ensures { x ≤ result × y ≤ result }` | COUPLET | x=0 y=0: 1 and 0 |
+| `any_in_range` | open | `requires { lo ≤ hi }`<br>`ensures { lo ≤ result × result ≤ hi }` | COUPLET | lo=0 hi=1: 1 and 0 |
+| `any_multiple_of_3_at_most` | open | `ensures { result % 3 ≡ 0 × result ≤ x }` | COUPLET | x=3: 3 and 0 |
+| `any_half_or_less` | open | `ensures { result * 2 ≤ x }` | COUPLET | x=2: 1 and 0 |
+| `any_smaller` | open | `requires { 0 < x }`<br>`ensures { result < x }` | COUPLET | x=2: 1 and 0 |
+| `differs_from_both` | open | `ensures { result ≢ x × result ≢ y }` | COUPLET | x=2 y=2: 1 and 0 |
+| `same_remainder_below_10` | open | `ensures { result < 10 × result % 5 ≡ x % 5 }` | COUPLET | x=0: 5 and 0 |
+| `sum_bound` | open | `ensures { x + y ≤ result }` | COUPLET | x=0 y=0: 1 and 0 |
+| `same_parity` | open | `ensures { result % 2 ≡ x % 2 }` | COUPLET | x=0: 2 and 0 |
+
+Each ONE-LINER is an omega proof that AnTT checked. Each COUPLET has its confirming lemma, and Rattle
+verified two bodies, one returning each result (`run3/couplet-output.txt`).
+
+There is no pinned COUPLET to show. The clearest pair is one word apart:
+
+    largest_even_at_most   ensures { result + x % 2 ≡ x }              ONE-LINER
+    any_even_at_most       ensures { result % 2 ≡ 0 × result ≤ x }     COUPLET   x=2: 2 and 0
+
+The description drops "largest", and the contract drops it too. That is the right contract for that
+description, and Couplet is how you see the word is gone.
+
+**Two writer calls.** The first call opened with a different line from run 2's ("Answer from the text below
+only."). That was caught after its result came back, and the call was repeated with run 2's exact line. Both replies are kept
+(`contracts-wrong-preface.json`, `couplet-output-wrong-preface.txt`), and both built 20 of 20 with the same
+verdicts. They differ in style: the first wrote five pinned contracts as properties, still tight, such as
+`result % 2 ≡ 0 × result ≤ x × x < result + 2`; the second turned all ten into formulas. One sample each, so
+this doesn't say why.
+
+What this shows: on small integer functions, this writer kept every word that pins the answer. What it
+doesn't show: larger functions, other models, or descriptions where the pinning word is easy to miss.

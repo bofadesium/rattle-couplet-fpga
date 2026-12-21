@@ -119,18 +119,21 @@ pass). One is DRAFT. A run on a full adder and a 4-bit adder is in [reports/DOGF
 
 ## Contracts an AI wrote
 
-Two runs, 20 small functions each, contracts written by Claude Sonnet 5.5 as a fresh agent with no tools
+Three runs, 20 small functions each, contracts written by Claude Sonnet 5.5 as a fresh agent with no tools
 and no word of Couplet ([experiments/ai_contracts](experiments/ai_contracts/README.md)):
 
 | Run | The writer saw | ONE-LINER | COUPLET | DRAFT | Repairs |
 |---|---|---|---|---|---|
 | 1 | each signature and body | 20 | 0 | 0 | 1 |
 | 2 | each signature and a one-line description | 20 | 0 | 0 | 0 |
+| 3 | each signature and a description of properties: 10 pinned to one answer, 10 open | 10 | 10 | 0 | 0 |
 
-Both times the writer pinned the result with `≡` to a formula taken from the body or the description. A
-contract like that is tight by design. The functions are small, each description names one answer, and
-the example in Rattle's guide is in the same style: `result ≡ specs.larger x y`. Descriptions that state a property instead ("the
-result is even and at most x") are the next test. One model, two runs: this says nothing about larger code.
+In runs 1 and 2 the writer pinned the result with `≡` to a formula taken from the body or the description.
+A contract like that is tight by design, and the example in Rattle's guide is in the same style:
+`result ≡ specs.larger x y`. Run 3 described properties instead. All 10 pinned contracts came out tight,
+and all 10 open ones came out loose, which is what those descriptions allow. One word apart:
+"the largest even number that is at most `x`" is a ONE-LINER, "any even number that is at most `x`" is
+a COUPLET at x=2, where 2 and 0 both pass. One model, small functions: this says nothing about larger code.
 
 ## With Claude Code
 
