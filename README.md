@@ -60,8 +60,7 @@ git clone https://github.com/notrabbits/rattle-couplet rattle/playground/couplet
 ```
 
 On a built checkout it takes about 10 seconds and ends with a COUPLET and a ONE-LINER. Couplet doesn't
-change Rattle or your crates: each crate is copied into `work/` and checked there, and everything a run
-writes stays in `work/`.
+change Rattle or your crates. It checks a copy of each crate in `work/`.
 
 ## Usage
 
@@ -69,9 +68,13 @@ writes stays in `work/`.
 ./couplet check <crate folder>...       # from here, from Couplet's folder, from rattle/, or absolute
 ./couplet check --plain ...             # plain verdict names: tight, loose, unknown...
 ./couplet check --json ...              # machine-readable output
+./couplet check --no-fail ...           # report verdicts without failing on them
 ./couplet check --no-witness ...        # skip building the two bodies for a loose contract
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ```
+
+`check` exits 1 for COUPLET or REVISED, 2 for DRAFT, WRITER'S BLOCK, a skipped crate or an error,
+and 0 otherwise. The highest code wins. See [JSON and exit codes](docs/json.md).
 
 `accept` records the contract in `couplet.ledger.json` (or the path in `COUPLET_LEDGER`). The function
 shows as FREE VERSE until its contract changes, then as REVISED. Write `crate/path:inner::name` when a name

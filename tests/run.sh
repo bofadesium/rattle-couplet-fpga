@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 export COUPLET_LEDGER=$tmp/ledger.json   # an empty ledger, so nothing is FREE VERSE by accident
 crates=$(grep -v '^#' tests/expected.txt | cut -d' ' -f1 | sort -u)
 echo "Checking $(echo "$crates" | wc -l) crates..."
-./couplet check --json $crates 2> $tmp/log > $tmp/out.json || { echo "FAIL  couplet check stopped:"; tail -3 $tmp/log; exit 1; }
+./couplet check --json --no-fail $crates 2> $tmp/log > $tmp/out.json || { echo "FAIL  couplet check stopped:"; tail -3 $tmp/log; exit 1; }
 python3 - "$tmp/out.json" <<'PY'
 import json, sys
 from pathlib import Path

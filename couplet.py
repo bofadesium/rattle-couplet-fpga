@@ -263,6 +263,10 @@ def read_one(text, m, owner=None):
 
 # ---------------------------------------------------------------- the crate and its copy
 
+class CoupletError(Exception):
+    """A problem the caller can fix."""
+
+
 def module_path(crate_dir):
     return crate_dir.resolve().relative_to(ROOT)
 
@@ -271,7 +275,7 @@ def crate_target(crate_dir):
     build = (crate_dir / "BUILD.bazel").read_text()
     m = re.search(r"(rattle_library|rattle_binary|program_test)\(\s*name\s*=\s*\"([^\"]+)\"", build)
     if not m:
-        raise SystemExit(f"couplet: {crate_dir}/BUILD.bazel has no rattle_library or rattle_binary, so it isn't a Rattle crate.")
+        raise CoupletError(f"couplet: {crate_dir}/BUILD.bazel has no rattle_library or rattle_binary, so it isn't a Rattle crate.")
     return m.group(2)
 
 
@@ -282,14 +286,14 @@ def find_crate(arg):
     tries = [given] if given.is_absolute() else [Path.cwd() / given, HERE / given, ROOT / given]
     crate = next((t.resolve() for t in tries if t.is_dir()), None)
     if crate is None:
-        raise SystemExit(f"couplet: there is no folder {arg}. Give a crate folder, like examples/bigger_weak.")
+        raise CoupletError(f"couplet: there is no folder {arg}. Give a crate folder, like examples/bigger_weak.")
     if not crate.is_relative_to(ROOT):
-        raise SystemExit(f"couplet: {arg} is outside the Rattle checkout ({ROOT}). Move the crate inside it, "
+        raise CoupletError(f"couplet: {arg} is outside the Rattle checkout ({ROOT}). Move the crate inside it, "
                          "for example under playground/.")
     if not (crate / "BUILD.bazel").exists():
-        raise SystemExit(f"couplet: {arg} has no BUILD.bazel, so it isn't a crate. Give the folder that holds BUILD.bazel.")
+        raise CoupletError(f"couplet: {arg} has no BUILD.bazel, so it isn't a crate. Give the folder that holds BUILD.bazel.")
     if root_file(crate) is None:
-        raise SystemExit(f"couplet: {arg} has no src/lib.rt or src/main.rt, so there is nothing to check.")
+        raise CoupletError(f"couplet: {arg} has no src/lib.rt or src/main.rt, so there is nothing to check.")
     crate_target(crate)
     return crate
 
@@ -1169,7 +1173,7 @@ def apply_ledger(report):
 
 def accept(fn, reason):
     if not LAST_RUN.exists():
-        raise SystemExit("run `couplet check` first")
+        raise CoupletError("run `couplet check` first")
     last = json.loads(LAST_RUN.read_text())
     # CRATE:NAME uses one colon; NAME itself may hold `::`, as in `inner::half`.
     single = re.search(r"(?<!:):(?!:)", fn)
@@ -1177,13 +1181,13 @@ def accept(fn, reason):
     matches = [(r["crate"], e) for r in last for e in r["functions"]
                if e["function"] == name and (not crate_hint or r["crate"].endswith(crate_hint))]
     if not matches:
-        raise SystemExit(f"{fn} wasn't in the last check")
+        raise CoupletError(f"{fn} wasn't in the last check")
     if len(matches) > 1:
-        raise SystemExit(f"{fn} is in several crates; write CRATE:{name}, e.g. " +
+        raise CoupletError(f"{fn} is in several crates; write CRATE:{name}, e.g. " +
                          ", ".join(f"{c}:{name}" for c, _ in matches))
     crate, entry = matches[0]
     if entry.get("verdict") not in ("loose", "changed", "accepted"):
-        raise SystemExit(f"{fn} is {entry.get('verdict')}, not loose, so there is nothing to accept")
+        raise CoupletError(f"{fn} is {entry.get('verdict')}, not loose, so there is nothing to accept")
     ledger = load_ledger()
     ledger[f"{crate}:{name}"] = {"hash": entry["hash"], "contract": entry["contract"],
                                  "counterexample": entry.get("counterexample"), "reason": reason,
@@ -1296,6 +1300,19 @@ def show(reports, settings):
     print(", ".join(paint(f"{n} {label(k).lower()}", color_for(k, settings), use_color) for k, n in counts if n))
 
 
+def exit_code(reports, no_fail=False):
+    if any("error" in r or "skipped" in r for r in reports):
+        return 2
+    if no_fail:
+        return 0
+    verdicts = {e["verdict"] for r in reports for e in r["functions"]}
+    if verdicts & {"unknown", "impossible"}:
+        return 2
+    if verdicts & {"loose", "changed"}:
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog="couplet", description=__doc__.split("\n\n")[0])
     parser.add_argument("--version", action="version", version=f"couplet {__version__}")
@@ -1303,6 +1320,7 @@ def main():
     check = sub.add_parser("check", help="check each pub function's contract")
     check.add_argument("crates", nargs="+", help="crate folders: from here, from Couplet's folder, from rattle/, or absolute")
     check.add_argument("--no-witness", action="store_true", help="skip building witnesses for loose contracts")
+    check.add_argument("--no-fail", action="store_true", help="exit 0 for any verdict, still fail on errors or skipped crates")
     check.add_argument("--plain", action="store_true", help="plain verdict names: tight, loose, unknown...")
     check.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
     acc = sub.add_parser("accept", help="mark a loose function as loose on purpose")
@@ -1314,10 +1332,10 @@ def main():
         accept(args.fn, args.reason)
         return
     if not (ROOT / "bazel" / "rules.bzl").exists():
-        raise SystemExit(f"couplet: no Rattle checkout around {HERE}. Clone Couplet into rattle/playground/couplet "
+        raise CoupletError(f"couplet: no Rattle checkout around {HERE}. Clone Couplet into rattle/playground/couplet "
                          "of a built Rattle checkout (see Install in the README).")
     if not shutil.which("bazel"):
-        raise SystemExit("couplet: bazel isn't on your PATH. Install bazelisk (it runs as `bazel`), then try again.")
+        raise CoupletError("couplet: bazel isn't on your PATH. Install bazelisk (it runs as `bazel`), then try again.")
     crates = [(arg, find_crate(arg)) for arg in args.crates]
     settings = load_settings(args.plain)
     WORK.mkdir(exist_ok=True)
@@ -1335,21 +1353,25 @@ def main():
         report = check_crate(crate_dir, witness=not args.no_witness, log=log)
         report["seconds"] = round(time.time() - start)
         apply_ledger(report)
+        for entry in report["functions"]:
+            entry["name"] = VERDICTS[entry["verdict"]][0]
         reports.append(report)
         name = re.sub(r"[^A-Za-z0-9_]", "_", report["crate"])
         (REPORTS / f"{name}.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     LAST_RUN.write_text(json.dumps(reports, indent=2, ensure_ascii=False) + "\n")
     if args.json:
-        for r in reports:
-            for e in r["functions"]:
-                e["name"] = VERDICTS[e["verdict"]][0]
-        print(json.dumps({"version": __version__, "crates": reports}, indent=2, ensure_ascii=False))
+        print(json.dumps({"schema_version": 1, "version": __version__, "crates": reports}, indent=2, ensure_ascii=False))
     else:
         show(reports, settings)
+    return exit_code(reports, args.no_fail)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
+    except (CoupletError, OSError, json.JSONDecodeError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(2)
     except KeyboardInterrupt:
-        sys.exit("couplet: stopped.")
+        print("couplet: stopped.", file=sys.stderr)
+        sys.exit(130)
