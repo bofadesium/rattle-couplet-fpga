@@ -95,6 +95,11 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
   (not committed there). The two copies now differ: the public repo has today's README, HANDOFF, CLAUDE.md,
   `experiments/` and `.claude/`; the Rattle checkout copy doesn't. Sync by copying files, not with `git am`.
 - Claude Gold is at its $90 cap until Jan 1; Codex is out until Dec 21 12:49 AM.
+- Claude Code skill (Dec 20, `skills/couplet/SKILL.md`): after any `ensures` change, run `couplet check
+  --json`; show and tighten a COUPLET; never call a DRAFT tight. Tested by a fresh Sonnet agent on a copy of
+  `cases/bigger_weak` (in the Rattle checkout at `playground/skill_test/`, not committed): COUPLET, then
+  tightened, then ONE-LINER, rechecked by hand. A crate path relative to Couplet's folder crashes Couplet
+  with FileNotFoundError instead of a clear message; not fixed.
 
 ## Decisions
 - Repo rules live in `CLAUDE.md`: branch per change, squash for review, owner merges and pushes. No Co-Authored-By lines.
