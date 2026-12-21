@@ -13,3 +13,17 @@ pub fn prefix_size(bytes: &[u8]) -> usize
 {
     bytes.len()
 }
+
+#[total]
+pub fn same(bytes: &[u8]) -> &[u8]
+    ensures { result.now ≡ bytes.now }
+{
+    bytes
+}
+
+#[total]
+pub fn shorter(bytes: &[u8]) -> &[u8]
+    ensures { length result.now ≤ length bytes.now }
+{
+    bytes
+}

@@ -26,3 +26,5 @@ examples/bigger_weak bigger loose
 cases/draft identity unknown
 cases/slices size tight
 cases/slices prefix_size loose
+cases/slices same tight
+cases/slices shorter loose

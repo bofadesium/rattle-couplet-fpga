@@ -271,6 +271,8 @@ def read_one(text, m, owner=None):
     result = signature.strip().removeprefix("->").strip()
     result = re.split(r"\b(?:where|logic)\b", result, maxsplit=1)[0]
     ret = " ".join(result.split()) or "()"
+    if ret.replace(" ", "") == SLICE:
+        ret = SLICE
     if ret == "Self" and owner:
         ret = owner
     fn = Function(name, params, ret, attrs, "ensures" in clauses, "requires" in clauses, body_open)
@@ -288,8 +290,8 @@ def read_one(text, m, owner=None):
         fn.skip = "generic over a type (its contract takes the type and its trait members)"
     elif not fn.has_ensures:
         fn.skip = "no ensures"
-    elif ret not in SUPPORTED and ret not in STRUCTS:
-        fn.skip = f"result type {ret} is not an unsigned integer, usize, bool or a struct of those"
+    elif ret != SLICE and ret not in SUPPORTED and ret not in STRUCTS:
+        fn.skip = f"result type {ret} is unsupported"
     else:
         for pname, ptype in params:
             if ptype == "self":
@@ -479,7 +481,11 @@ class Lemmas:
 
 
 def has_slice(f):
-    return any(t == SLICE for _, t in f.params)
+    return f.ret == SLICE or any(t == SLICE for _, t in f.params)
+
+
+def list_literal(value):
+    return " ∷ ".join([str(byte) for byte in value] + ["[]"])
 
 
 class Ty:
@@ -523,8 +529,7 @@ class Ty:
 
     def literal(self, value):
         if self.rust == SLICE:
-            items = " ∷ ".join([str(byte) for byte in value] + ["[]"])
-            return "record { now = " + items + " }"
+            return "record { now = " + list_literal(value) + " }"
         if self.fields:
             return "record { " + "; ".join(f"{f} = {Ty(t).literal(value[f])}" for f, t in self.fields) + " }"
         return str(value)
@@ -536,12 +541,17 @@ class Ty:
 
     def same(self, r, s):
         """Uniqueness: two values are the same, field by field for a struct."""
+        if self.rust == SLICE:
+            return [(f"{r}.now ≡ {s}.now", SLICE)]
         if self.fields:
             return [(f"{r}.{f} ≡ {s}.{f}", t) for f, t in self.fields]
         return [(f"{r} ≡ {s}", self.rust)]
 
     def differ(self, r, s):
         """A statement that the literals r and s differ, and a term that proves it."""
+        if self.rust == SLICE:
+            goal = f"◌≢◌ {{A = List ℕ}} ({list_literal(r)}) ({list_literal(s)})"
+            return goal, "λ e. grind (e)"
         if self.fields:
             for f, t in self.fields:
                 if r[f] != s[f]:
@@ -640,7 +650,7 @@ def unique_omega(f, req):
 
 
 def unique_grind(f, req):
-    """Only for functions with a bool: omega doesn't reason about Bool, and grind does."""
+    """Grind can also reason about booleans and lists."""
     head, names, parts = unique_head(f, "unique-grind", req)
     return head + each_part(parts, f"grind ({', '.join(names)})")
 
@@ -772,6 +782,9 @@ def searched_counterexamples(f, limit=27):
     if f.ret == "bool":
         return [{"inputs": c, "r": "true", "s": "false"} for c in candidate_inputs(f, limit)]
     ty = Ty(f.ret)
+    if f.ret == SLICE:
+        return [{"inputs": c, "r": [], "s": c[p]} for c in candidate_inputs(f, limit)
+                for p, t in f.params if t == SLICE and c[p]]
     if has_slice(f) and ty.bound:
         return [{"inputs": c, "r": 0, "s": 1} for c in candidate_inputs(f, limit)]
     if not (ty.fields and (has_bool(f.ret) or has_slice(f))):
@@ -949,7 +962,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         split = unique_split(f, shape, req)
         if split:
             lemmas.add(("unique-split", f.name), split)
-        if uses_bool(f):
+        if uses_bool(f) or has_slice(f):
             lemmas.add(("unique-grind", f.name), unique_grind(f, req))
         leibniz = unique_leibniz(f, ens, req)
         if leibniz:
@@ -1020,6 +1033,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         req, ens, shape = shapes[f.name]
         entry = {"function": f.name, "contract": contract_text[f.name],
                  "hash": hashlib.sha256(contract_text[f.name].encode()).hexdigest()[:16]}
+        grind_name = "grind" if has_slice(f) else "grind (for bool)"
         impossible = [k for k in proved if k[0] == "impossible" and k[1] == f.name]
         if ("vacuous", f.name) in proved:
             entry.update(verdict="impossible", strategy="omega", why="requires is contradictory: no input is allowed")
@@ -1036,7 +1050,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             entry.update(verdict="tight", strategy="split ⊎ + omega")
             keep[f.name] = [("unique-split", f.name)]
         elif ("unique-grind", f.name) in proved:
-            entry.update(verdict="tight", strategy="grind (for bool)")
+            entry.update(verdict="tight", strategy=grind_name)
             keep[f.name] = [("unique-grind", f.name)]
         elif ("unique-leibniz", f.name) in proved:
             entry.update(verdict="tight", strategy="Leibniz equality + " + ("grind" if uses_bool(f) else "omega"))
@@ -1080,8 +1094,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         tried = [n for (g, n) in attempts if g is f]
         if tried:
             entry["strategies"]["proof attempts"] = f"{sum(('attempt', f.name, n) in accepted for n in tried)} of {len(tried)} accepted"
-        if uses_bool(f):
-            entry["strategies"]["grind (for bool)"] = "proved" if ("unique-grind", f.name) in proved else "not proved"
+        if uses_bool(f) or has_slice(f):
+            entry["strategies"][grind_name] = "proved" if ("unique-grind", f.name) in proved else "not proved"
         results[f.name] = entry
 
     for f in checked:
@@ -1150,6 +1164,8 @@ def valid_bytes(value):
 
 def refused_attempt(a, f=None):
     if f and a.get("kind") == "counterexample" and has_slice(f):
+        if f.ret == SLICE and (not all(valid_bytes(a.get(k)) for k in ("r", "s")) or a["r"] == a["s"]):
+            return "slice results need two different lists of bytes"
         inputs = a.get("inputs", {})
         for name, ty in f.params:
             if ty == SLICE and not valid_bytes(inputs.get(name)):
@@ -1221,7 +1237,13 @@ def build_witness(crate_dir, target, root, f, cex, log):
     for which in ["r", "s"]:
         copy = make_copy(crate_dir, f"__witness_{f.cname}_{which}")
         source = (copy / "src" / f.file).read_text()
-        patch = f" if {test} {{ return {rt.rust_literal(cex[which])}; }}"
+        value = cex[which]
+        literal = rt.rust_literal(value)
+        if f.ret == SLICE:
+            # Return a prefix borrowed from an input with these exact bytes.
+            source_name = next((p for p, t in f.params if t == SLICE and cex["inputs"][p][:len(value)] == value), None)
+            literal = f"{source_name}.split_at({len(value)}).0" if source_name else f"&{value}"
+        patch = f" if {test} {{ return {literal}; }}"
         patched = source[:f.body_open + 1] + patch + source[f.body_open + 1:]
         (copy / "src" / f.file).write_text(patched)
         (copy / "proofs" / "Couplet.antt").write_text(
