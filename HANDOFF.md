@@ -89,6 +89,13 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
   (`&self`, type generics), measure the loose rate on AI-written Rattle contracts, ship each verdict as a
   file AnTT can recheck, a CI step.
 
+- AI-written contracts (Dec 20, `experiments/ai_contracts/`): Sonnet 5.5 wrote contracts for 20 small
+  functions, seeing each body. 20 ONE-LINER, 0 COUPLET, 0 DRAFT, one repair (xor). Next test: contracts
+  written without the body. The crates were built in the Rattle checkout at `rattle/playground/ai_contracts`
+  (not committed there). The two copies now differ: the public repo has today's README, HANDOFF, CLAUDE.md,
+  `experiments/` and `.claude/`; the Rattle checkout copy doesn't. Sync by copying files, not with `git am`.
+- Claude Gold is at its $90 cap until Jan 1; Codex is out until Dec 21 12:49 AM.
+
 ## Decisions
 - Repo rules live in `CLAUDE.md`: branch per change, squash for review, owner merges and pushes. No Co-Authored-By lines.
 - Commit author stays `notrabbits` (owner's call, Dec 20).
