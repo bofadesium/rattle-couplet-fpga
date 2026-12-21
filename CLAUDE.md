@@ -1,5 +1,7 @@
 # Couplet: rules for working in this repo
 
+AGENTS.md has these same rules for Codex. Keep the two files in sync: change one, change the other.
+
 ## What Couplet is
 A spec-strength checker for Anthropic's Rattle. For each function it asks: can two different results both satisfy the ensures contract for the same input? Verdicts: ONE-LINER (tight), COUPLET (loose), DRAFT (unknown), WRITER'S BLOCK (impossible), FREE VERSE (accepted loose), REVISED (accepted contract changed).
 
@@ -16,7 +18,9 @@ A spec-strength checker for Anthropic's Rattle. For each function it asks: can t
 5. Show me: the commit message, `git diff main --stat`, and a 3-line summary of what changed and what was tested.
 6. Stop. I review. I merge and push myself.
 
-An experiment keeps its freeze commit (the functions and prompt, committed before any results) separate: never squash it into the results.
+Experiments keep their freeze commit separate; don't squash it.
+
+After every step, update HANDOFF.md: what's done, what's in progress, the exact next command, open questions. Another agent must be able to resume from it alone.
 
 ## Releases
 When I say "release X.Y": update CHANGELOG.md with a short human note (what Couplet can now check, what it found, what it can't do yet), bump the version, tag vX.Y, and show me everything before I push.

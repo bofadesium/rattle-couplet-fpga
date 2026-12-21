@@ -112,10 +112,11 @@ The report is sorted worst first, in that order.
 ## What it found
 
 On Rattle's own tests and examples (see [reports/MILESTONE6.md](reports/MILESTONE6.md)), 26 of 339 public
-functions are in reach today. 23 are ONE-LINER, among them 10 zlib functions. Two are loose:
-`tests/programs/by_hand/clauses::small` promises only `result < 5`, and zlib's `equal_bytes` says the first
-`result` bytes are equal but not that `result` is the largest such count (at a=0, b=256 both 0 and 1
-pass). One is DRAFT. A run on a full adder and a 4-bit adder is in [reports/DOGFOOD.md](reports/DOGFOOD.md).
+functions are in reach today. 23 are ONE-LINER, among them 10 zlib functions. Two are loose.
+zlib's `equal_bytes` is probably a real gap ([rattle#1505](https://github.com/anthropics/rattle/issues/1505)):
+it says the first `result` bytes are equal but not that `result` is the largest such count (at a=0, b=256
+both 0 and 1 pass). `tests/programs/by_hand/clauses::small` is loose on purpose: it promises only
+`result < 5` to demo ghost parameters. One is DRAFT. A run on a full adder and a 4-bit adder is in [reports/DOGFOOD.md](reports/DOGFOOD.md).
 
 ## Contracts an AI wrote
 
