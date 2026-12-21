@@ -55,7 +55,7 @@
         "r": 1,
         "s": 0
       },
-      "strategy": "counterexample from proof attempt 1 (Claude (Opus 5.5), by hand), confirmed by AnTT",
+      "strategy": "counterexample from proof attempt 1, confirmed by AnTT",
       "existence": "not refuted at 0, 1 and max",
       "strategies": {
         "omega": "not proved",

@@ -191,11 +191,10 @@ at most 3 per function. An attempt is either a proof body for Couplet's own uniq
 counterexample that Couplet's own confirm lemma checks, so an attempt can't change what is proved. Words
 like `unproved` or `axiom`, and imports other than plain `from .. use ..` lines, are refused before
 building. Every attempt and AnTT's answer goes to `work/attempts.log`. An accepted attempt counts only if
-the final build passes. The attempts so far were written by hand by Claude; no model API is called.
+the final build passes. The attempts so far are in `attempts/`; no model API is called.
 
 ```toml
 [[attempt]]
-author = "who wrote it"
 kind = "counterexample"          # or leave kind out and give: body = "grind (hr, hs)"
 inputs = { a = 0, b = 256 }
 r = 1

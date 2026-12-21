@@ -1,7 +1,6 @@
 # Proof attempts for zlib's equal_bytes. Couplet writes the statement; only AnTT's answer counts.
 
 [[attempt]]
-author = "Claude (Opus 5.5), by hand"
 kind = "counterexample"
 # Byte 0 of 0 and 256 is equal and byte 1 differs, so 1 is a right answer; 0 meets the contract too,
 # since it only says the first `result` bytes are equal.

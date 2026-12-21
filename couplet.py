@@ -963,11 +963,12 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         elif any(k[1] == f.name for k in accepted):
             key = sorted(k for k in accepted if k[1] == f.name)[0]
             a = attempts[(f, key[2])]
+            by = f" ({a['author']})" if a.get("author") else ""
             if (f.name, key[2]) in attempt_cex:
                 entry.update(verdict="loose", counterexample=attempt_cex[(f.name, key[2])],
-                             strategy=f"counterexample from proof attempt {key[2]} ({a.get('author', '?')}), confirmed by AnTT")
+                             strategy=f"counterexample from proof attempt {key[2]}{by}, confirmed by AnTT")
             else:
-                entry.update(verdict="tight", strategy=f"proof attempt {key[2]} ({a.get('author', '?')}), checked by AnTT")
+                entry.update(verdict="tight", strategy=f"proof attempt {key[2]}{by}, checked by AnTT")
             keep[f.name] = [key]
         else:
             done = sorted(k for k in confirmed if k[1] == f.name)
@@ -1092,7 +1093,7 @@ def log_attempt(crate_dir, f, n, a, result):
     with ATTEMPT_LOG.open("a") as out:
         out.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M"), "crate": str(module_path(crate_dir)),
                               "function": f.name, "attempt": n, "kind": a.get("kind", "unique"),
-                              "author": a.get("author", "?"), "result": result}, ensure_ascii=False) + "\n")
+                              **({"author": a["author"]} if a.get("author") else {}), "result": result}, ensure_ascii=False) + "\n")
 
 
 # ---------------------------------------------------------------- witnesses for LOOSE
