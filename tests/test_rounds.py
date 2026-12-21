@@ -59,6 +59,17 @@ class Rounds(unittest.TestCase):
         self.assertEqual(entry["reason"], "build")
         self.assertNotIn("strategy", entry)
 
+    def test_refused_body_blocks_loose_even_with_hidden_witnesses(self):
+        def refusal(text):
+            return errors(text, "couplet-unique").replace("refused", "at `res_r` = 1, `res_s` = 0")
+
+        with patch.object(c, "build_witness", return_value={"1": "accepted", "0": "refused"}) as build:
+            entry = self.check(refusal, None, None)
+        build.assert_called_once()
+        self.assertEqual(entry["verdict"], "unknown")
+        self.assertEqual(entry["reason"], "build")
+        self.assertNotIn("witness", entry)
+
     def test_failed_proposal_build_cannot_rule_out_a_pair(self):
         fn, = c.read_functions("pub fn pick(x: u8) -> u8 ensures { x ≤ result } { x }")
         entry = {"verdict": "loose", "counterexample": {"inputs": {"x": 0}, "r": 0, "s": 1}}
@@ -147,6 +158,15 @@ body = "over the limit"
 
 
 class Slices(unittest.TestCase):
+    def test_lengths_follow_each_parameter_up_to_the_limit(self):
+        fn, = c.read_functions("pub fn pick(x: &[u8], y: &[u8]) -> bool { true }")
+        req = "Lift {0, 𝓁} (Path ℕ (length in_x.now) 5 × 96 ≤ length in_y.now)"
+        pairs = c.searched_counterexamples(fn, req=req)
+        self.assertLessEqual(len(pairs), 27)
+        self.assertEqual(pairs[0]["inputs"], {"x": [0] * 5, "y": [0] * 96})
+        self.assertTrue(any(len(set(p["inputs"]["y"])) > 1 for p in pairs))
+        self.assertTrue(all(len(s) <= 96 for s in c.slice_samples("x", "97 ≤ length in_x.now")))
+
     def test_witness_retries_only_this_functions_return_goals(self):
         fn, = c.read_functions("fn run(x: &[u8]) -> usize { 0 }", private=True)
         output = """from Rattle.demo.crate.needs use run-returns-clause-equal-goal

@@ -25,7 +25,10 @@ for r in report["crates"]:
         got[(crate, e["function"])] = verdict
         assert e["name"], e
         if verdict == "unknown":
-            assert e["reason"] == "unsupported" and e["why"], e
+            if (crate, e["function"]) == ("cases/slices", "long_prefix"):
+                assert r["final_build"] == "passed" and e["reason"] == "undecided" and e["why"], e
+            else:
+                assert e["reason"] == "unsupported" and e["why"], e
             continue
         assert r["final_build"] == "passed" and e["strategy"], e
         assert e["contract"] and len(e["hash"]) == 16 and e["strategies"], e
@@ -36,6 +39,12 @@ for r in report["crates"]:
                 assert c["inputs"]["bytes"] == [0] and {c["r"], c["s"]} == {0, 1}, e
             if e["function"] == "shorter":
                 assert c == {"inputs": {"bytes": [0]}, "r": [], "s": [0]}, e
+            if e["function"] == "up_to_three":
+                assert c == {"inputs": {"s": [0, 0, 0]}, "r": [], "s": [0]}, e
+            if e["function"] == "less_than_two":
+                assert len(c["inputs"]["s"]) >= 2 and c["s"] == c["inputs"]["s"][:1], e
+            if e["function"] == "marker_size":
+                assert c["inputs"]["s"][:2] == [1, 0], e
             if crate == "cases/sort2_weak":
                 assert set(c["r"]) == set(c["s"]) == {"lo", "hi"}, e
             assert sorted(e["witness"].values()) == ["accepted", "accepted"], e

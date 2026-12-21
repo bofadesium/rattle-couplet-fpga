@@ -27,7 +27,7 @@ rattle/playground/couplet/examples/ci.sh examples/bigger_weak   # exits 1
 Replace the example path with your crate folders. Keep `couplet.json` as an artifact
 even on failure. The script saves the status before reading the report, prints the
 functions that need attention and returns the same status. It uses `--no-witness`
-to skip the two extra body builds. AnTT still checks each counterexample.
+to leave witness details out of the report.
 
 ## Schema 1
 
@@ -57,7 +57,7 @@ A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers 
 booleans are the strings `"true"` and `"false"`, and structs are objects keyed by field.
 A byte slice is an array of integers from 0 to 255.
 When requested, `witness` maps each printed result to `accepted` or `refused` for the patched body.
-The confirming lemma is required even with `--no-witness`.
+COUPLET requires the confirming lemma and both verified bodies, even with `--no-witness`.
 
 A function can also have the computed `contract`, its `hash`, notes on `strategies` tried and an
 `existence` note. Use `verdict` for the decision. Ignore fields you don't recognize.
