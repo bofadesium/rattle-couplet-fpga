@@ -82,12 +82,16 @@ Each crate takes about 5-15 s here. Per-round logs and lemma files: `work/<crate
   tests in `tests/test_cli.sh`, putting the adder crate in the public repo.
 
 ## Decisions
+- Repo rules live in `CLAUDE.md` (branch `setup`, not merged): branch per change, squash for review, owner merges and pushes. No Co-Authored-By lines.
+- `.git/hooks/pre-push` (local, untracked) lists commits and files and asks y/n; with no terminal it refuses.
 - Contracts are read from Rattle's own `f-ensures`/`f-requires` (module `Rattle.CRATE.contracts`), not
   re-parsed from source: a parsing slip makes a proof fail, never pass.
 - Only top-level pub functions on u8..u64 are checked; others show as DRAFT with the reason.
 - The count line uses commas, not the spec's "·", per the owner's UI rule.
 
 ## Waiting on the owner
+- Review and merge branch `setup` (adds CLAUDE.md).
+- Whether to strip Co-Authored-By lines from the 4 unpushed commits on main.
 - OK to push the 3 local commits of `~/Projects/rattle-couplet` to github.com/notrabbits/rattle-couplet.
 - Whether to download any community Rattle library (`notes/libraries.md`); nothing downloaded.
 - Any external model API for proof attempts (none used; attempts so far are hand-written).
