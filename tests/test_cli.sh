@@ -48,12 +48,12 @@ json.dump(d, open(p, 'w'))"
 run > $tmp/changed.txt
 check "REVISED exits 1" test "$?" -eq 1
 check "a changed contract shows REVISED" grep -q "REVISED" $tmp/changed.txt
-check "accept refuses a function that isn't loose" bash -c "! ./couplet accept nosuchfn --reason x"
-
 # Mistakes give one plain line, never a traceback.
 one_line() {  # one_line NEEDLE ARGS...: couplet ARGS fails with a single line holding NEEDLE
   local needle=$1; shift
-  local out; out=$(./couplet "$@" 2>&1) && return 1
+  local out
+  out=$(./couplet "$@" 2>&1)
+  [ "$?" -eq 2 ] || return 1
   [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] && printf '%s' "$out" | grep -q "$needle"
 }
 check "a wrong path is one line" one_line "there is no folder" check nosuch/crate
@@ -68,6 +68,8 @@ status_is() {
   [ "$?" -eq "$expected" ]
 }
 check "ONE-LINER exits 0" status_is 0 cases/bigger_fixed
+check "accept refuses a tight function" one_line "bigger is tight, not loose" accept bigger --reason x
+check "accept refuses an absent function" one_line "wasn't in the last check" accept nosuchfn --reason x
 check "WRITER'S BLOCK exits 2" status_is 2 cases/impossible
 check "DRAFT exits 2" status_is 2 cases/draft
 check "bad path exits 2 even with --no-fail" status_is 2 --no-fail nosuch/crate
