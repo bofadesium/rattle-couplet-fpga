@@ -163,13 +163,15 @@ def read_structs(source):
     return found
 
 
+PUB_FN = re.compile(r"\bpub\s+((?:(?:const|unsafe|async)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
 def read_functions(source):
     """Find the pub functions at the top level of a crate's root file."""
     STRUCTS.clear()
     STRUCTS.update(read_structs(source))
     text = strip_comments(source)
     functions, depth, i = [], 0, 0
-    pattern = re.compile(r"\bpub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
     while i < len(text):
         c = text[i]
         if c == "{":
@@ -177,7 +179,7 @@ def read_functions(source):
         elif c == "}":
             depth -= 1
         elif depth == 0:
-            m = pattern.match(text, i)
+            m = PUB_FN.match(text, i)
             if m and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
                 fn, i = read_one(text, m)
                 functions.append(fn)
@@ -199,11 +201,10 @@ IMPL = re.compile(r"\bimpl\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 def read_methods(text, start, end, owner):
     """The pub fns directly inside an impl block, read as functions whose `self` is a parameter."""
     found, depth, i = [], 0, start
-    pattern = re.compile(r"\bpub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
     while i < end:
         c = text[i]
         depth += {"{": 1, "}": -1}.get(c, 0)
-        m = pattern.match(text, i) if depth == 0 else None
+        m = PUB_FN.match(text, i) if depth == 0 else None
         if m and not (text[i - 1].isalnum() or text[i - 1] == "_"):
             fn, i = read_one(text, m, owner)
             fn.name = f"{owner}::{fn.name}"
@@ -215,7 +216,7 @@ def read_methods(text, start, end, owner):
 
 
 def read_one(text, m, owner=None):
-    name = m.group(1)
+    modifiers, name = m.groups()
     # The attributes are the `#[...]` lines just above.
     above = text[:m.start()].rstrip().split("\n")
     attrs = []
@@ -274,7 +275,9 @@ def read_one(text, m, owner=None):
         least = re.search(r"\b" + logic.group(1) + r"\s*>=\s*(\d+)\b", signature)
         if least:
             fn.logic_level = f"{least.group(1)} ⊔ 𝓁"   # `where l >= 1`: the logic's level is at least 1
-    if generic and not levels_only:
+    if modifiers:
+        fn.skip = "unsupported " + " ".join(modifiers.split()) + " fn"
+    elif generic and not levels_only:
         fn.skip = "generic over a type (its contract takes the type and its trait members)"
     elif not fn.has_ensures:
         fn.skip = "no ensures"
@@ -1318,7 +1321,9 @@ def show(reports, settings):
     for r in reports:
         if "error" in r:
             print(f"{r['crate']}: {r['error']}")
-        elif not r["functions"] and "skipped" not in r:
+        elif "skipped" in r:
+            print(f"{r['crate']}: {r['skipped']}")
+        elif not r["functions"]:
             print(f"{r['crate']}: no pub functions at the top of its files, so nothing to check.")
     if not rows:
         return
