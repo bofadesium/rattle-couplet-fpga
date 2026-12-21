@@ -3,6 +3,106 @@
 Does the pattern from runs 1 to 4 hold on harder functions? If a description pins every part of the
 result, is the contract tight? If it leaves room, is the contract loose?
 
+## Results
+
+The pattern holds for all 57 contracts that build. All 30 pinned samples are ONE-LINER.
+Of the 30 open samples, 27 are COUPLET. The only gap is `some_byte`. All three samples
+fail to build, so the pattern is untested there.
+
+Couplet `a6f32ea` checked all 60 crates, one at a time. AnTT proved uniqueness in 30 cases
+and confirmed the two results below in 27. Rattle verified all 54 witness bodies.
+
+- **Unusable answers** 0. All 60 answers produced crates.
+- **Build failures** 3. Couplet reports these as DRAFT. The table counts them once as build failures.
+- **Timeouts** 0 at the ten-minute limit. No retries.
+- **Other DRAFTs** 0.
+- **Description mismatches** 0 found by hand. I compared each answer’s input conditions and allowed
+  results with the comment. For example, `compare` fixes both flags. In `flags`, an implication
+  leaves each flag free when its condition is false.
+
+### Where `some_byte` stops
+
+The comment allows any byte in the slice. Samples 1 and 2 say that ruling out every position
+would lead to a contradiction. A position past the end gives an empty slice, so only a real
+byte can match `[ result ]`. Sample 3 asks for a matching index directly. I read all three
+as asking for membership in the slice.
+
+1. AnTT can’t infer the type of `0` in `0 ≡ 1`.
+2. The contract uses `false ≡ true` instead. The default tactic can’t prove the return goal.
+3. The parser rejects the binder in `∃ λ i → …`.
+
+### Samples
+
+A restart at 14:24 on Dec 21 interrupted `some_byte` sample 3 before it answered. The sampler
+kept the 38 saved answers and used a fresh scratch folder for the remaining 22, including that
+empty slot. All 60 transcripts match the frozen prompts. No writer ran a command.
+
+For 18 of the 20 functions, all three answers are byte-for-byte identical. Only `some_byte`
+and `some_prefix` vary. Each sample still gets its own check.
+
+| Function | Label | Sample | Verdict | Input | Result 1 | Result 2 |
+|---|---|---:|---|---|---|---|
+| `first_byte` | pinned | 1 | ONE-LINER | — | — | — |
+| `first_byte` | pinned | 2 | ONE-LINER | — | — | — |
+| `first_byte` | pinned | 3 | ONE-LINER | — | — | — |
+| `last_index` | pinned | 1 | ONE-LINER | — | — | — |
+| `last_index` | pinned | 2 | ONE-LINER | — | — | — |
+| `last_index` | pinned | 3 | ONE-LINER | — | — | — |
+| `first_two` | pinned | 1 | ONE-LINER | — | — | — |
+| `first_two` | pinned | 2 | ONE-LINER | — | — | — |
+| `first_two` | pinned | 3 | ONE-LINER | — | — | — |
+| `without_first` | pinned | 1 | ONE-LINER | — | — | — |
+| `without_first` | pinned | 2 | ONE-LINER | — | — | — |
+| `without_first` | pinned | 3 | ONE-LINER | — | — | — |
+| `lengths` | pinned | 1 | ONE-LINER | — | — | — |
+| `lengths` | pinned | 2 | ONE-LINER | — | — | — |
+| `lengths` | pinned | 3 | ONE-LINER | — | — | — |
+| `divide` | pinned | 1 | ONE-LINER | — | — | — |
+| `divide` | pinned | 2 | ONE-LINER | — | — | — |
+| `divide` | pinned | 3 | ONE-LINER | — | — | — |
+| `compare` | pinned | 1 | ONE-LINER | — | — | — |
+| `compare` | pinned | 2 | ONE-LINER | — | — | — |
+| `compare` | pinned | 3 | ONE-LINER | — | — | — |
+| `area` | pinned | 1 | ONE-LINER | — | — | — |
+| `area` | pinned | 2 | ONE-LINER | — | — | — |
+| `area` | pinned | 3 | ONE-LINER | — | — | — |
+| `starts_with_zero` | pinned | 1 | ONE-LINER | — | — | — |
+| `starts_with_zero` | pinned | 2 | ONE-LINER | — | — | — |
+| `starts_with_zero` | pinned | 3 | ONE-LINER | — | — | — |
+| `swapped` | pinned | 1 | ONE-LINER | — | — | — |
+| `swapped` | pinned | 2 | ONE-LINER | — | — | — |
+| `swapped` | pinned | 3 | ONE-LINER | — | — | — |
+| `some_byte` | open | 1 | Build failed | — | — | — |
+| `some_byte` | open | 2 | Build failed | — | — | — |
+| `some_byte` | open | 3 | Build failed | — | — | — |
+| `some_prefix` | open | 1 | COUPLET | `s = [0]` | `[]` | `[0]` |
+| `some_prefix` | open | 2 | COUPLET | `s = [0]` | `[]` | `[0]` |
+| `some_prefix` | open | 3 | COUPLET | `s = [0]` | `[]` | `[0]` |
+| `some_index` | open | 1 | COUPLET | `s = [0, 1]` | `0` | `1` |
+| `some_index` | open | 2 | COUPLET | `s = [0, 1]` | `0` | `1` |
+| `some_index` | open | 3 | COUPLET | `s = [0, 1]` | `0` | `1` |
+| `at_least_both` | open | 1 | COUPLET | `a = [], b = []` | `0` | `1` |
+| `at_least_both` | open | 2 | COUPLET | `a = [], b = []` | `0` | `1` |
+| `at_least_both` | open | 3 | COUPLET | `a = [], b = []` | `0` | `1` |
+| `around` | open | 1 | COUPLET | `x = 1` | `{lo: 1, hi: 1}` | `{lo: 0, hi: 1}` |
+| `around` | open | 2 | COUPLET | `x = 1` | `{lo: 1, hi: 1}` | `{lo: 0, hi: 1}` |
+| `around` | open | 3 | COUPLET | `x = 1` | `{lo: 1, hi: 1}` | `{lo: 0, hi: 1}` |
+| `flags` | open | 1 | COUPLET | `x = 0, y = 0` | `{less: false, more: false}` | `{less: false, more: true}` |
+| `flags` | open | 2 | COUPLET | `x = 0, y = 0` | `{less: false, more: false}` | `{less: false, more: true}` |
+| `flags` | open | 3 | COUPLET | `x = 0, y = 0` | `{less: false, more: false}` | `{less: false, more: true}` |
+| `fits_inside` | open | 1 | COUPLET | `r = {w: 1, h: 0}` | `{w: 1, h: 0}` | `{w: 0, h: 0}` |
+| `fits_inside` | open | 2 | COUPLET | `r = {w: 1, h: 0}` | `{w: 1, h: 0}` | `{w: 0, h: 0}` |
+| `fits_inside` | open | 3 | COUPLET | `r = {w: 1, h: 0}` | `{w: 1, h: 0}` | `{w: 0, h: 0}` |
+| `some_suffix` | open | 1 | COUPLET | `s = [0]` | `[]` | `[0]` |
+| `some_suffix` | open | 2 | COUPLET | `s = [0]` | `[]` | `[0]` |
+| `some_suffix` | open | 3 | COUPLET | `s = [0]` | `[]` | `[0]` |
+| `at_most_length` | open | 1 | COUPLET | `s = [0]` | `0` | `1` |
+| `at_most_length` | open | 2 | COUPLET | `s = [0]` | `0` | `1` |
+| `at_most_length` | open | 3 | COUPLET | `s = [0]` | `0` | `1` |
+| `wide` | open | 1 | COUPLET | `r = {w: 0, h: 0}` | `true` | `false` |
+| `wide` | open | 2 | COUPLET | `r = {w: 0, h: 0}` | `true` | `false` |
+| `wide` | open | 3 | COUPLET | `r = {w: 0, h: 0}` | `true` | `false` |
+
 ## Design (frozen before any contract was written)
 
 - **Functions.** 20 in `functions.json`, with bodies that use byte slices and two-field structs. 10 are
