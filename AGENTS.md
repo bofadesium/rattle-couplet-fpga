@@ -57,5 +57,6 @@ Before showing me any commit or release note, reread it against these rules and 
 
 ## Attribution
 - Commits go under my name only: the git author `notrabbits`. Don't change it.
+- Commit only as notrabbits <255041140+notrabbits@users.noreply.github.com>. If you commit in a copy of the repo, set that email there first.
 - Never add "Co-Authored-By: Claude" or "Generated with Claude Code" lines to commits, PRs or release notes.
 - Commit attribution is off in this repo's Claude Code settings (`.claude/settings.json`). Keep it off.
