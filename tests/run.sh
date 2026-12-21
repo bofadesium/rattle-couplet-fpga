@@ -16,6 +16,7 @@ prefix = str(here.relative_to(here.parent.parent)) + "/"   # e.g. playground/cou
 got = {}
 report = json.load(open(sys.argv[1]))
 assert report["schema_version"] == 1 and report["version"]
+assert report["exit_code"] == 0   # --no-fail
 assert report["crates"] == json.loads(Path("work/last_run.json").read_text())
 for r in report["crates"]:
     crate = r["crate"].removeprefix(prefix)        # playground/couplet/cases/x -> cases/x

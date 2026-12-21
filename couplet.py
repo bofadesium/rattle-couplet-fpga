@@ -5,6 +5,7 @@ For each pub function, it asks AnTT one question: can two different results both
 contract for the same input? It never edits the crate: it works on a copy under work/.
 
     couplet check <crate>...                 verdicts for each crate (a folder under rattle/)
+    couplet strengthen <crate> <fn> --ensures EXPR    try one more clause against a loose case
     couplet accept <fn> --reason "..."       mark a loose function (a COUPLET) as loose on purpose
 """
 
@@ -57,7 +58,8 @@ class Function:
         self.body_open = body_open  # index of the body's `{` in the source text
         self.skip = None            # a reason, if couplet can't check it
         self.file = None            # its source file, relative to src/
-        self.method = False         # a pub fn in an `impl Type` block
+        self.method = False         # a fn in an `impl Type` block
+        self.private = False
 
     @property
     def cname(self):
@@ -164,11 +166,14 @@ def read_structs(source):
     return found
 
 
-PUB_FN = re.compile(r"\bpub\s+((?:(?:const|unsafe|async)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)")
+FN = r"((?:(?:const|unsafe|async)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)"
+PUB_FN = re.compile(r"\b(pub)\s+" + FN)
+ANY_FN = re.compile(r"\b(?:(pub(?:\([^)]*\))?)\s+)?" + FN)
 
 
-def read_functions(source):
-    """Find the pub functions at the top level of a crate's root file."""
+def read_functions(source, private=False):
+    """Read top-level functions and inherent methods, public by default."""
+    pattern = ANY_FN if private else PUB_FN
     STRUCTS.clear()
     STRUCTS.update(read_structs(source))
     text = strip_comments(source)
@@ -180,7 +185,7 @@ def read_functions(source):
         elif c == "}":
             depth -= 1
         elif depth == 0:
-            m = PUB_FN.match(text, i)
+            m = pattern.match(text, i)
             if m and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
                 fn, i = read_one(text, m)
                 functions.append(fn)
@@ -189,7 +194,7 @@ def read_functions(source):
             m = IMPL.match(text, i)
             if m and (i == 0 or not text[i - 1].isalnum()):
                 close = matching_close(text, m.end() - 1, "{", "}")
-                functions += read_methods(text, m.end(), close, m.group(1))
+                functions += read_methods(text, m.end(), close, m.group(1), pattern)
                 i = close + 1
                 continue
         i += 1
@@ -199,13 +204,13 @@ def read_functions(source):
 IMPL = re.compile(r"\bimpl\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 
 
-def read_methods(text, start, end, owner):
-    """The pub fns directly inside an impl block, read as functions whose `self` is a parameter."""
+def read_methods(text, start, end, owner, pattern):
+    """Read methods directly inside an impl block with `self` as a parameter."""
     found, depth, i = [], 0, start
     while i < end:
         c = text[i]
         depth += {"{": 1, "}": -1}.get(c, 0)
-        m = PUB_FN.match(text, i) if depth == 0 else None
+        m = pattern.match(text, i) if depth == 0 else None
         if m and not (text[i - 1].isalnum() or text[i - 1] == "_"):
             fn, i = read_one(text, m, owner)
             fn.name = f"{owner}::{fn.name}"
@@ -217,7 +222,7 @@ def read_methods(text, start, end, owner):
 
 
 def read_one(text, m, owner=None):
-    modifiers, name = m.groups()
+    visibility, modifiers, name = m.groups()
     # The attributes are the `#[...]` lines just above.
     above = text[:m.start()].rstrip().split("\n")
     attrs = []
@@ -276,6 +281,7 @@ def read_one(text, m, owner=None):
     if ret == "Self" and owner:
         ret = owner
     fn = Function(name, params, ret, attrs, "ensures" in clauses, "requires" in clauses, body_open)
+    fn.private = visibility != "pub"
     fn.levels = len(generics) if generic and levels_only else 0
     fn.logic_level, fn.level_generic = "𝓁", generic and levels_only
     logic = re.search(r"\blogic\s+([A-Za-z_][A-Za-z0-9_]*)", signature)
@@ -362,11 +368,11 @@ def module_files(crate_dir, root):
     return found
 
 
-def read_crate(crate_dir, root):
-    """The pub functions at the top level of each of the crate's module files."""
+def read_crate(crate_dir, root, private=False):
+    """Read the functions in the crate's module files."""
     functions, structs, names = [], {}, {}
     for rt, module in module_files(crate_dir, root):
-        for f in read_functions(rt.read_text()):   # this sets STRUCTS to this file's structs
+        for f in read_functions(rt.read_text(), private):   # this sets STRUCTS to this file's structs
             f.file = rt.relative_to(crate_dir / "src")
             if module:
                 f.name = f"{module}::{f.name}"
@@ -440,20 +446,24 @@ mod Couplet ⦃this_target : ThisTarget⦄ where
 from RattleGenerated.Prelude use Bool, false, inl, inr, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌, ◌⊎◌
 from RattleDescriptions.Calls use ThisCall
 from RattleOwnership.Formula.Forms use Trivial
-from Rattle.{crate}.contracts use {names}
-{types}"""
+{contracts}{types}"""
 
 
 class Lemmas:
     """Builds Couplet.antt, remembering which lines belong to which lemma."""
 
     def __init__(self, crate, functions, imports=()):
-        names = ", ".join(f"{f.cname}-ensures, {f.cname}-requires" for f in functions)
+        contracts = ""
+        for private, module in [(False, "contracts"), (True, "crate.contracts")]:
+            names = [f"{f.cname}-ensures, {f.cname}-requires" for f in functions if f.private == private]
+            if names:
+                contracts += f"from Rattle.{crate}.{module} use {', '.join(names)}\n"
         used = sorted({Ty(t).antt for f in functions for t in [f.ret] + [t for _, t in f.params] if t in STRUCTS})
         types = f"from Rattle.{crate}.types use {', '.join(used)}\n" if used else ""
         if any(has_slice(f) for f in functions):
             types += "from RattleOwnership.References use RefValue\nfrom RattleGenerated.Prelude use List, [], ◌∷◌\n"
-        self.text = HEADER.format(crate=crate, names=names, types=types) + "".join(i + "\n" for i in imports)
+            types += "from native.List use replicate\n"
+        self.text = HEADER.format(contracts=contracts, types=types) + "".join(i + "\n" for i in imports)
         self.imports = tuple(imports)
         self.ranges = []  # (first line, last line, key)
         self.texts = {}   # key: the lemma's text
@@ -620,7 +630,7 @@ def uses_bool(f):
     return has_bool(f.ret) or any(has_bool(t) for _, t in f.params)
 
 
-def unique_head(f, suffix, req):
+def unique_head(f, suffix, req, extra=False):
     """The uniqueness lemma's statement. Returns it, the facts to pass a tactic, and the goal's parts."""
     _, args, binds, facts = inputs(f)
     rt = Ty(f.ret)
@@ -628,6 +638,8 @@ def unique_head(f, suffix, req):
     hyps += [(f"rgs{i}", h) for i, h in enumerate(rt.ranges("res_s"))]
     hyps += [("hq", f"{req_name(f)} ct cc {args}"), ("hr", f"{ens_name(f)} ct cc {args} res_r"),
              ("hs", f"{ens_name(f)} ct cc {args} res_s")]
+    if extra:
+        hyps += [("pr", f"couplet-extra {args} res_r"), ("ps", f"couplet-extra {args} res_s")]
     names = [n for n, _ in hyps]
     used = [n for n in names if not (n == "hq" and req.startswith("Unit"))]   # omega refuses a Unit
     parts = rt.same("res_r", "res_s")
@@ -786,7 +798,17 @@ def searched_counterexamples(f, limit=27):
         return [{"inputs": c, "r": [], "s": c[p]} for c in candidate_inputs(f, limit)
                 for p, t in f.params if t == SLICE and c[p]]
     if has_slice(f) and ty.bound:
-        return [{"inputs": c, "r": 0, "s": 1} for c in candidate_inputs(f, limit)]
+        samples = candidate_inputs(f, limit)
+        if samples and ("most", "usize") in f.params:
+            # Leave room for a 32-byte lookahead. Prefer stopping short of the
+            # bound to a witness that only exercises allowed slack at zero.
+            large = dict(samples[0], most=64)
+            for p, t in f.params:
+                if t == SLICE:
+                    large[p] = [0] * (large["most"] + 32)
+            samples[-1] = large
+            samples.sort(key=lambda c: c["most"] == 0)
+        return [{"inputs": c, "r": 0, "s": 1} for c in samples]
     if not (ty.fields and (has_bool(f.ret) or has_slice(f))):
         return []
     results = ty.samples()
@@ -815,8 +837,11 @@ def confirm_lemma(f, cex, req_text, ens_text, tag):
               (f"{req_name(f)} ct cc {args}", proof_of(req_text)),
               (f"{ens_name(f)} ct cc {args} ({rt.literal(r)})", proof_of(ens_text)),
               (f"{ens_name(f)} ct cc {args} ({rt.literal(s)})", proof_of(ens_text))]
+    # take and drop compute on literals. AnTT needs permission to reduce replicate.
+    unfold = "unfolding replicate\n" if has_slice(f) else ""
     return (f"pub couplet-confirm{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
+            f"{unfold}"
             f"couplet-confirm{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
 
 
@@ -842,18 +867,96 @@ def candidate_inputs(f, limit=27):
     return [dict(zip(names, combo)) for combo in itertools.islice(itertools.product(*choices), limit)]
 
 
+# ---------------------------------------------------------------- trying one more ensures
+
+def proposal_lemmas(target, f, clause, cex, req, ens):
+    """Keep the original contract in every goal. The proposal only adds a condition."""
+    args = " ".join(p for p, _ in f.params)
+    binds = "".join(f"({p} : {Ty(t).antt}) " for p, t in f.params)
+    rt = Ty(f.ret)
+    imports = ["from Prim.Native.Nat use ◌+◌, ◌-◌"]
+    if has_slice(f):
+        imports.append("from native.List use length, take, drop")
+    imports += [f"abbrev couplet-extra : {binds}(result : {rt.antt}) → Type 0",
+                f"couplet-extra {args} result = {clause}"]
+    trial = Lemmas(target, [f], imports)
+    head, names, parts = unique_head(f, "strong", req, extra=True)
+    trial.add(("unique", f.name), head + each_part(parts, f"grind ({', '.join(names)})"))
+    if rt.bound and "→" in clause:
+        # For a maximal prefix, each answer is a candidate for the other's bound.
+        head, _, _ = unique_head(f, "maximal", req, extra=True)
+        trial.add(("maximal", f.name), head + "omega (pr res_s (omega hs) (grind (hs)), "
+                                               "ps res_r (omega hr) (grind (hr)))")
+
+    at = cex["inputs"]
+    actual = literal_args(f, at)
+    unfold = "unfolding replicate\n" if has_slice(f) else ""
+    r, s = (rt.literal(cex[k]) for k in ("r", "s"))
+    trial.add(("exclude", f.name),
+              f"pub couplet-exclude : couplet-extra {actual} ({r}) → couplet-extra {actual} ({s}) → ⊥\n"
+              f"{unfold}couplet-exclude pr ps = grind (pr, ps)")
+
+    # Find a surviving answer too. A contradiction would rule out any pair.
+    values = [cex["r"], cex["s"]]
+    if rt.bound:
+        for v in at.values():
+            n = len(v) if isinstance(v, list) else v
+            bound = 2**32 if f.ret == "usize" else rt.bound
+            if type(n) is int and 0 <= n < bound and n not in values:
+                values.append(n)
+    for i, value in enumerate(values):
+        literal = rt.literal(value)
+        trial.add(("live", f.name, i),
+                  f"pub couplet-live{i} {{𝓁}} : {ctx(f)} → ({ens_name(f)} ct cc {actual} ({literal})) × "
+                  f"(couplet-extra {actual} ({literal}))\n"
+                  f"{unfold}couplet-live{i} ct cc = ({proof_of(ens)}, grind)")
+    return trial, values
+
+
+def check_proposal(target, f, clause, entry, req, ens, run_all, run):
+    result = {"ensures": clause, "case": "unknown", "uniqueness": "unknown"}
+    if entry["verdict"] != "loose":
+        return dict(result, why="no confirmed loose case to retry")
+    trial, values = proposal_lemmas(target, f, clause, entry["counterexample"], req, ens)
+    failed, broken = run_all(trial, "proposal")
+    if broken:
+        return dict(result, why="couldn't check the clause, see couplet-proposal.log")
+    final = trial.without(failed)
+    if not final.ranges:
+        return dict(result, why="AnTT could not settle the proposal")
+    ok, _, _, _ = run(final, "proposal-final")
+    if not ok:
+        return dict(result, why="the final proposal build failed")
+    unique = any((k, f.name) in final.texts for k in ("unique", "maximal"))
+    live = [i for i in range(len(values)) if ("live", f.name, i) in final.texts]
+    if unique:
+        result["uniqueness"] = "proved"
+    if unique or ("exclude", f.name) in final.texts:
+        result["case"] = "excluded"
+    elif 0 in live and 1 in live:
+        result.update(case="remains", uniqueness="refuted")
+    if live:
+        result["survivor"] = values[live[0]]
+    return result
+
+
 # ---------------------------------------------------------------- one crate
 
-def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr)):
+def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
+                only=None, clause=None):
     crate_dir = (ROOT / crate_dir).resolve() if not Path(crate_dir).is_absolute() else Path(crate_dir)
     target, root = crate_target(crate_dir), root_file(crate_dir)
     if root is None:
         return {"crate": str(module_path(crate_dir)), "error": "no src/lib.rt or src/main.rt", "functions": []}
     try:
-        functions = read_crate(crate_dir, root)
+        functions = read_crate(crate_dir, root, private)
     except (ValueError, IndexError) as error:
         return {"crate": str(module_path(crate_dir)), "target": target, "functions": [],
                 "error": f"couldn't read the source ({error})"}
+    if only is not None:
+        functions = [f for f in functions if f.name == only]
+        if len(functions) != 1:
+            raise CoupletError(f"couplet: can't select {only}. Use its module path and --private for private functions.")
     checked = [f for f in functions if not f.skip]
     results = {f.name: {"function": f.name, "verdict": "unknown", "reason": "unsupported",
                         "why": "not checked: " + f.skip} for f in functions if f.skip}
@@ -1134,6 +1237,10 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
                                "reason": "timeout" if output.startswith("TIMEOUT") else "build"}
+    elif clause is not None:
+        f, = checked
+        req, ens, _ = shapes[f.name]
+        report["proposal"] = check_proposal(target, f, clause, results[f.name], req, ens, run_all, run)
     elif witness:
         for f in checked:
             if results[f.name]["verdict"] == "loose":
@@ -1223,6 +1330,20 @@ def log_attempt(crate_dir, f, n, a, result):
 
 # ---------------------------------------------------------------- witnesses for LOOSE
 
+def witness_proof(output, target, f):
+    """Rattle names any return goal its default tactic missed. Retry with literal lists unfolded."""
+    pattern = rf"from Rattle\.{re.escape(target)}\.crate\.needs use ({f.cname}-returns[-\w]*)-goal\s*$"
+    goals = sorted(set(re.findall(pattern, output, re.MULTILINE)))
+    if not goals or not has_slice(f):
+        return ""
+    proof = "from native.List use replicate\n"
+    for goal in goals:
+        proof += (f"from Rattle.{target}.crate.needs use {goal}-goal\n"
+                  f"pub {goal} {{𝓁}} : {goal}-goal {{𝓁}}\n"
+                  f"unfolding replicate\n{goal} known = grind_qf\n")
+    return proof
+
+
 def build_witness(crate_dir, target, root, f, cex, log):
     """Two bodies that differ only at the counterexample input: one returns r, one s.
     If Rattle verifies both, the contract really allows two results there."""
@@ -1253,13 +1374,21 @@ def build_witness(crate_dir, target, root, f, cex, log):
                 patch = f" if let {cex['inputs'][p]} = {p} {{{patch} }}"
         patched = source[:f.body_open + 1] + patch + source[f.body_open + 1:]
         (copy / "src" / f.file).write_text(patched)
-        (copy / "proofs" / "Couplet.antt").write_text(
-            "from RattleGenerated.Prelude use ThisTarget\nmod Couplet ⦃this_target : ThisTarget⦄ where\n")
+        proof_file = copy / "proofs" / "Couplet.antt"
+        header = "from RattleGenerated.Prelude use ThisTarget\nmod Couplet ⦃this_target : ThisTarget⦄ where\n"
+        proof_file.write_text(header)
         ok, output, secs = bazel_build(copy, target)
+        proof = "" if ok else witness_proof(output, target, f)
+        if proof:
+            proof_file.write_text(header + proof)
+            ok, output, retry = bazel_build(copy, target)
+            secs += retry
         shown = show_value(cex[which])
         log(f"  witness {f.name} returning {shown}: {'accepted' if ok else 'refused'} in {secs:.0f} s")
         name = f"{re.sub(r'[^A-Za-z0-9_]', '_', str(module_path(crate_dir)))}__{f.cname}__returns_{which}"
         (EVIDENCE / f"{name}.rt").write_text(patched)
+        if proof:
+            (EVIDENCE / f"{name}.antt").write_text(header + proof)
         tail = "\n".join(output.strip().splitlines()[-15:])
         (EVIDENCE / f"{name}.log").write_text(tail + "\n")
         outcome[shown] = "accepted" if ok else "refused"
@@ -1413,7 +1542,7 @@ def show(reports, settings):
         elif "skipped" in r:
             print(f"{r['crate']}: {r['skipped']}")
         elif not r["functions"]:
-            print(f"{r['crate']}: no pub functions at the top of its files, so nothing to check.")
+            print(f"{r['crate']}: no functions selected.")
     if not rows:
         return
     print()
@@ -1441,6 +1570,42 @@ def exit_code(reports, no_fail=False):
     return 0
 
 
+def print_json(reports, code, **extra):
+    data = {"schema_version": 1, "version": __version__, "exit_code": code, "crates": reports, **extra}
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def strengthen(args):
+    clause = args.ensures.strip()
+    if not clause or not re.fullmatch(r"[\w .(),:+*≡≢≤<≥>×⊎→\-]+", clause) or "--" in clause or BANNED.search(clause):
+        raise CoupletError("couplet: give --ensures one plain AnTT expression on one line")
+    report = check_crate(find_crate(args.crate), private=args.private, only=args.fn, clause=clause)
+    for entry in report["functions"]:
+        entry["name"] = VERDICTS[entry["verdict"]][0]
+    proposal = report.setdefault("proposal", {"ensures": clause, "case": "unknown", "uniqueness": "unknown",
+                                              "why": "couldn't check the original contract"})
+    code = 2
+    if proposal["case"] == "remains":
+        code = 1
+    elif proposal["uniqueness"] == "proved" and "survivor" in proposal:
+        code = 0
+    if args.json:
+        print_json([report], code)
+    else:
+        print("Original contract")
+        show([report], load_settings(args.plain))
+        print(f"\nAdded ensures {{ {clause} }}")
+        print(f"Original pair {proposal['case']}. Uniqueness {proposal['uniqueness']}.")
+        if "why" in proposal:
+            print(proposal["why"])
+        elif "survivor" in proposal:
+            print(f"At this input, {show_value(proposal['survivor'])} passes.")
+        else:
+            print("No result confirmed at this input.")
+        print("The body was checked only against the original contract.")
+    return code
+
+
 def main():
     parser = argparse.ArgumentParser(prog="couplet", description=__doc__.split("\n\n")[0])
     parser.add_argument("--version", action="version", version=f"couplet {__version__}")
@@ -1448,9 +1613,17 @@ def main():
     check = sub.add_parser("check", help="check each pub function's contract")
     check.add_argument("crates", nargs="+", help="crate folders: from here, from Couplet's folder, from rattle/, or absolute")
     check.add_argument("--no-witness", action="store_true", help="skip building witnesses for loose contracts")
+    check.add_argument("--private", action="store_true", help="include private functions and methods")
     check.add_argument("--no-fail", action="store_true", help="exit 0 for any verdict, still fail on errors or skipped crates")
     check.add_argument("--plain", action="store_true", help="plain verdict names: tight, loose, unknown...")
     check.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
+    strong = sub.add_parser("strengthen", help="test one more ensures clause against a loose contract")
+    strong.add_argument("crate")
+    strong.add_argument("fn", help="function name, including any module path")
+    strong.add_argument("--ensures", required=True, help="one extra AnTT condition using the parameters and result")
+    strong.add_argument("--private", action="store_true", help="include private functions and methods")
+    strong.add_argument("--plain", action="store_true", help="use plain verdict names")
+    strong.add_argument("--json", action="store_true", help="include the proposal in a JSON report")
     acc = sub.add_parser("accept", help="mark a loose function as loose on purpose")
     acc.add_argument("fn", help="the function's name, or CRATE:NAME")
     acc.add_argument("--reason", required=True)
@@ -1459,11 +1632,22 @@ def main():
     if args.command == "accept":
         accept(args.fn, args.reason)
         return
+    try:
+        return run_check(args)
+    except (CoupletError, OSError, json.JSONDecodeError) as error:
+        if args.json:
+            print_json([], 2, error=str(error))
+        raise
+
+
+def run_check(args):
     if not (ROOT / "bazel" / "rules.bzl").exists():
         raise CoupletError(f"couplet: no Rattle checkout around {HERE}. Clone Couplet into rattle/playground/couplet "
                          "of a built Rattle checkout (see Install in the README).")
     if not shutil.which("bazel"):
         raise CoupletError("couplet: bazel isn't on your PATH. Install bazelisk (it runs as `bazel`), then try again.")
+    if args.command == "strengthen":
+        return strengthen(args)
     crates = [(arg, find_crate(arg)) for arg in args.crates]
     settings = load_settings(args.plain)
     WORK.mkdir(exist_ok=True)
@@ -1478,7 +1662,7 @@ def main():
             continue
         log(f"{crate}:")
         start = time.time()
-        report = check_crate(crate_dir, witness=not args.no_witness, log=log)
+        report = check_crate(crate_dir, witness=not args.no_witness, log=log, private=args.private)
         report["seconds"] = round(time.time() - start)
         apply_ledger(report)
         for entry in report["functions"]:
@@ -1487,11 +1671,12 @@ def main():
         name = re.sub(r"[^A-Za-z0-9_]", "_", report["crate"])
         (REPORTS / f"{name}.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     LAST_RUN.write_text(json.dumps(reports, indent=2, ensure_ascii=False) + "\n")
+    code = exit_code(reports, args.no_fail)
     if args.json:
-        print(json.dumps({"schema_version": 1, "version": __version__, "crates": reports}, indent=2, ensure_ascii=False))
+        print_json(reports, code)
     else:
         show(reports, settings)
-    return exit_code(reports, args.no_fail)
+    return code
 
 
 if __name__ == "__main__":

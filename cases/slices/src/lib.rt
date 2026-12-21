@@ -27,3 +27,11 @@ pub fn shorter(bytes: &[u8]) -> &[u8]
 {
     bytes
 }
+
+#[total]
+fn zeros(bytes: &[u8]) -> usize
+    ensures within { result ≤ length bytes.now }
+    ensures prefix { take result bytes.now ≡ specs.replicate result 0 }
+{
+    0
+}

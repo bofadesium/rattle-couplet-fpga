@@ -11,11 +11,28 @@ The report goes to stdout, even when a verdict makes the command fail.
 
 The highest code wins. REVISED means the old acceptance no longer covers the loose contract.
 `--no-fail` gives every verdict exit 0. A skipped crate or command error still exits 2.
-A command error can stop the run before it writes JSON.
+After argument parsing, a command error produces an `error` string and an empty `crates` array.
+Invalid command syntax and interrupted runs can stop before writing JSON.
+
+## In CI
+
+Run [examples/ci.sh](../examples/ci.sh) from a writable job folder in a built Rattle checkout.
+With Couplet in `rattle/playground/couplet`, try these from the checkout root in separate jobs.
+
+```bash
+rattle/playground/couplet/examples/ci.sh examples/bigger_fixed  # exits 0
+rattle/playground/couplet/examples/ci.sh examples/bigger_weak   # exits 1
+```
+
+Replace the example path with your crate folders. Keep `couplet.json` as an artifact
+even on failure. The script saves the status before reading the report, prints the
+functions that need attention and returns the same status. It uses `--no-witness`
+to skip the two extra body builds. AnTT still checks each counterexample.
 
 ## Schema 1
 
 `schema_version` is the number 1. `version` is Couplet's version string.
+`exit_code` is the integer the command returns, including the effect of `--no-fail`.
 `crates` is an array. Each crate has a path in `crate` and a `functions` array.
 A skipped crate has `skipped` with a reason and an empty array. A crate error uses `error`.
 A checked crate includes its Bazel `target` and elapsed `seconds`. Look for `final_build`
@@ -47,3 +64,21 @@ A function can also have the computed `contract`, its `hash`, notes on `strategi
 
 `work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one
 checked crate. Both use the same entries as stdout.
+
+## Stronger contracts
+
+`strengthen CRATE FUNCTION --ensures EXPR --json` checks one function. The function
+entry describes the original contract, before any ledger entry. The crate's `proposal`
+contains the added `ensures`, the original pair's fate in `case` (`excluded`, `remains`
+or `unknown`), and `uniqueness` (`proved`, `refuted` or `unknown`). A `survivor` is
+a result AnTT checked at that input against both the old and new conditions.
+The command leaves the ledger and `work/last_run.json` alone.
+
+| Exit | What AnTT checked |
+| --- | --- |
+| 0 | At most one answer for every allowed input, plus a surviving answer at the old input. |
+| 1 | Both original answers still pass. |
+| 2 | Anything else, including just ruling out the old pair, or a command error. |
+
+The extra clause applies to the contract alone. Exit 0 gives no guarantee that the
+implementation meets it, or that an answer exists at every other input.

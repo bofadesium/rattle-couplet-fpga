@@ -8,8 +8,8 @@ contract can be proved and still say very little. Couplet asks one question of e
 > For the same input, can two different results both satisfy the contract?
 
 If not, the contract pins the result down, and AnTT, Rattle's proof assistant, has checked a proof of it.
-If so, Couplet shows the input and the two results, and Rattle verifies a body returning each. No
-sampling, no guessing: both answers hold for every input the contract allows.
+If so, Couplet shows one input and the two results AnTT checked. It also tries to build a body
+returning each answer.
 
 ## 30-second demo
 
@@ -67,14 +67,17 @@ change Rattle or your crates. It checks a copy of each crate in `work/`.
 ```
 ./couplet check <crate folder>...       # from here, from Couplet's folder, from rattle/, or absolute
 ./couplet check --plain ...             # plain verdict names: tight, loose, unknown...
+./couplet check --private ...           # include private functions and methods
 ./couplet check --json ...              # machine-readable output
 ./couplet check --no-fail ...           # report verdicts without failing on them
 ./couplet check --no-witness ...        # skip building the two bodies for a loose contract
+./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ```
 
 `check` exits 1 for COUPLET or REVISED, 2 for DRAFT, WRITER'S BLOCK, a skipped crate or an error,
-and 0 otherwise. The highest code wins. See [JSON and exit codes](docs/json.md).
+and 0 otherwise. The highest code wins. See [JSON and exit codes](docs/json.md)
+for a [working CI example](examples/ci.sh).
 
 `accept` records the contract in `couplet.ledger.json` (or the path in `COUPLET_LEDGER`). The function
 shows as FREE VERSE until its contract changes, then as REVISED. Write `crate/path:inner::name` when a name
@@ -94,8 +97,9 @@ COUPLET = "#e0a030"
 
 - **Results and parameters:** unsigned integers (`u8` to `u64`, `usize`), `bool`, and plain structs of those.
 - **Byte slices** can be parameters or results. For `&[u8]`, Couplet compares the bytes in order.
-  It tries small inputs and zero-filled slices up to 32 bytes. A uniqueness proof covers every length.
+  It tries small inputs and zero-filled slices. A uniqueness proof covers every length.
 - **Where:** public functions at the top level of each module file, and methods that take `self` by value.
+  Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
 - **Existence:** for every input `requires` allows, at least one result must meet `ensures`. Only
   `#[total]` functions are guaranteed to pass this. It matters most when a contract is written before its
@@ -117,16 +121,52 @@ The report is sorted worst first, in that order.
 ## What it found
 
 In the [milestone 6 run](reports/MILESTONE6.md), Couplet could read 26 of 339 public
-functions in Rattle's tests and examples. 23 were ONE-LINER, among them 10 zlib functions. Two were loose.
-zlib's `equal_bytes` is probably a real gap ([rattle#1505](https://github.com/anthropics/rattle/issues/1505)):
-it says the first `result` bytes are equal but not that `result` is the largest such count (at a=0, b=256
-both 0 and 1 pass). `tests/programs/by_hand/clauses::small` is loose on purpose: it promises only
-`result < 5` to demo ghost parameters. One was DRAFT. A run on a full adder and a 4-bit adder is in [reports/DOGFOOD.md](reports/DOGFOOD.md).
+functions in Rattle's tests and examples. 23 were ONE-LINER, including 10 in zlib.
+Two were loose and one was DRAFT.
+`tests/programs/by_hand/clauses::small` promises only `result < 5` to demo ghost parameters.
+The other loose contract was zlib's [`equal_bytes`](https://github.com/anthropics/rattle/issues/1505).
+At `a = 0`, `b = 256`, both 0 and 1 pass.
+
+**The zlib match helpers are loose on purpose.** The compressor needs a valid match.
+Choosing a shorter one can change the compressed size. Decompression still gives you the same bytes.
 
 With byte slices, Couplet finds five more COUPLETs in zlib's `bytes` crate. Give `match8` eight
-zeroes and compare position 0 with itself. Both 0 and 1 pass. The contract asks for matching
-bytes and a bound. It never asks for the longest match. `match16`, `match32`, `match_about` and
-`extend_match` also allow both answers on sample inputs.
+zeroes and compare position 0 with itself. Both 0 and 1 pass. `match16`, `match32`, `match_about`
+and `extend_match` also allow both answers on sample inputs.
+
+Give `match_about` 96 zeroes, both offsets 0 and `most = 64`. For that input, the doc line
+says it may stop at 64 or a little later. The contract also accepts 0 and 1.
+
+`./couplet check --private examples/zlib/blocks` reaches `header::same_run` too.
+Ask for one zero at the start of `[0]`. Both 0 and 1 pass.
+
+See [the adder run](reports/DOGFOOD.md) for a full adder and a 4-bit adder.
+
+## Try a stronger contract
+
+What if a caller needed the [longest match](https://github.com/anthropics/rattle/issues/1505#issuecomment-7908240148)?
+Try adding one condition. Every matching prefix within the limit must be at most as long as the answer.
+
+```bash
+./couplet strengthen examples/zlib/bytes match8 \
+  --ensures '(n : ℕ) → n ≤ 8 → take n (drop a s.now) ≡ take n (drop b s.now) → n ≤ result'
+./couplet strengthen examples/zlib/bytes extend_match \
+  --ensures '(n : ℕ) → n ≤ most → take n (drop a s.now) ≡ take n (drop b s.now) → n ≤ result'
+```
+
+For `match8`, the original contract allows 0 and 1 on eight zeroes at equal offsets.
+With the extra clause, 8 passes there. AnTT proves that at most one answer passes
+for any allowed input. Use 16 or 32 for the other two widths.
+
+`strengthen` checks the extra condition alongside the original contract. It tells you
+separately whether the old pair is gone and whether uniqueness holds. A clause can
+rule out both answers by ruling out every answer. Couplet also looks for a result
+that still passes at the old input.
+
+Give `--ensures` one line of AnTT using the parameter names and `result`. It supports
+basic arithmetic, comparisons and list operations such as `take`, `drop` and `length`.
+Use `--private` for a private helper. The crate stays untouched. Proving the body
+meets the new contract and checking existence on other inputs are separate work.
 
 ## Contracts an AI wrote
 
