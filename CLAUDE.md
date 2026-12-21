@@ -16,6 +16,8 @@ A spec-strength checker for Anthropic's Rattle. For each function it asks: can t
 5. Show me: the commit message, `git diff main --stat`, and a 3-line summary of what changed and what was tested.
 6. Stop. I review. I merge and push myself.
 
+An experiment keeps its freeze commit (the functions and prompt, committed before any results) separate: never squash it into the results.
+
 ## Releases
 When I say "release X.Y": update CHANGELOG.md with a short human note (what Couplet can now check, what it found, what it can't do yet), bump the version, tag vX.Y, and show me everything before I push.
 
