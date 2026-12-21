@@ -7,3 +7,5 @@ couplet.ledger.json
 /evidence/
 /reports/*.json
 /reports/*.log
+# Working notes for whoever picks the work up next; kept on this laptop.
+/HANDOFF.md

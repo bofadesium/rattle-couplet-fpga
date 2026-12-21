@@ -20,7 +20,7 @@ A spec-strength checker for Anthropic's Rattle. For each function it asks: can t
 When I say "release X.Y": update CHANGELOG.md with a short human note (what Couplet can now check, what it found, what it can't do yet), bump the version, tag vX.Y, and show me everything before I push.
 
 ## Voice: how everything public should sound
-Everything that reaches GitHub (commit messages, release notes, CHANGELOG, README, issue replies) should sound like Peter, the person who built Couplet.
+Everything that reaches GitHub (commit messages, release notes, CHANGELOG, README, issue replies) should sound like me, the person who built Couplet.
 
 Couplet came from an intuition, not a textbook: a proof is only as good as the promise behind it.
 
@@ -48,6 +48,6 @@ README: lead with the idea, then the 30-second demo. Calm, not salesy.
 Before showing me any commit or release note, reread it against these rules and fix it if it sounds like a robot or a press release.
 
 ## Attribution
-- Commits go under Peter's name only: the git author `notrabbits`. Don't change it.
+- Commits go under my name only: the git author `notrabbits`. Don't change it.
 - Never add "Co-Authored-By: Claude" or "Generated with Claude Code" lines to commits, PRs or release notes.
 - Commit attribution is off in this repo's Claude Code settings (`.claude/settings.json`). Keep it off.
