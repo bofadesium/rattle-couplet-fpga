@@ -20,7 +20,8 @@ result, is the contract tight? If it leaves room, is the contract loose?
   Claude writer with the same frozen prompts, to help separate the two.
 - **No repairs.** Every raw answer is saved in `raw/` as written. Answers that aren't usable JSON, contracts
   that don't build, and contracts that don't match their description are counted on their own.
-- **Checking.** Couplet at the commit named in the results, with caching off, and no other builds running.
+- **Checking.** Couplet **a6f32ea** (branch slice-search), with caching off, one crate at a time, and no other
+  builds running.
 
 ## What changed in the writer prompt since run 4
 
@@ -60,4 +61,21 @@ Why `up_to_three` is DRAFT: its contract is `requires { 3 ≤ length s.now }`, `
 Couplet's candidate inputs for a slice were one byte long (`[0]`, `[1]`, `[255]`), and each confirming lemma
 failed on `3 ≤ length [x]`. It never tried a slice long enough to meet the `requires`. So with this commit, a loose
 contract on a function that needs a slice of two or more bytes can come back DRAFT instead of COUPLET.
-Not fixed, by the owner's rule. Run 5 was stopped here, before the freeze.
+Run 5 was stopped here.
+
+**What happened next.** This pre-test found a limit in Couplet. The 20 functions were frozen first
+(commit badfdb8), unchanged. Then Couplet was fixed, before any contract samples existed: commit a6f32ea
+tries slices long enough to meet a literal length bound in `requires`, up to 96 bytes. Couplet had not been
+run on any of the 20 functions at that point, and the fix names no function.
+
+With a6f32ea, run alone (suite: 33/33 verdicts as expected, 0 unit or CLI failures, 246 of 246 builds ran the
+prover with no cache hit):
+
+| Function | Expected | Got | Crate time |
+|---|---|---|---|
+| `nibbles` | ONE-LINER | ONE-LINER, proved by omega | 130 s (crate `run5_pretest`) |
+| `up_to_three` | COUPLET | COUPLET at s=[0, 0, 0], [] and [0]; both bodies verified | same crate |
+| `halves` | COUPLET | COUPLET at x=1, {a: 1, b: 0} and {a: 0, b: 1}; both bodies verified | 8 s (crate `run5_pretest2`) |
+| `second_only` | ONE-LINER | ONE-LINER, proved by grind | same crate |
+
+Any other Couplet limit that run 5 shows is counted and reported, not fixed mid-run.
