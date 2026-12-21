@@ -1,7 +1,7 @@
 # 20 contracts an AI wrote
 
-When an AI writes the contracts, how many come back loose when they shouldn't? Over three runs: none.
-Runs 1 and 2 are below; run 3, where the descriptions list properties, is at the end.
+When an AI writes the contracts, how many come back loose when they shouldn't? Over four runs: none.
+Runs 1 and 2 are below; runs 3 and 4, where the descriptions list properties, are at the end.
 
 | Verdict | Count |
 |---|---|
@@ -168,3 +168,59 @@ this doesn't say why.
 
 What this shows: on small integer functions, this writer kept every word that pins the answer. What it
 doesn't show: larger functions, other models, or descriptions where the pinning word is easy to miss.
+
+## Run 4: more conditions
+
+Each description now asks for two or more things at once, on u8, u16, bool and two small structs
+(`run4/functions.json`), frozen before any contract existed. 10 pinned, 10 open. Nine open ones pair with
+a pinned one; `even_in_range` and `any_odd_between` stand alone.
+
+Same writer, same opening line, same prompt around the new list (`run4/prompt.txt`). All 20 built on the
+first try, no repairs.
+
+| Verdict | Pinned | Open |
+|---|---|---|
+| ONE-LINER (tight) | 10 | 0 |
+| COUPLET (loose) | 0 | 10 |
+| DRAFT (unknown) | 0 | 0 |
+| Didn't build | 0 | 0 |
+
+| Function | Kind | Contract the AI wrote | Verdict | Input, two results |
+|---|---|---|---|---|
+| `next_odd_multiple_of_3` | pinned | `ensures { (x < result) × (result ≤ x + 6) × (result % 6 ≡ 3) }` | ONE-LINER | |
+| `largest_even_below` | pinned | `ensures { (result % 2 ≡ 0) × ((result < x) ⊎ (result ≡ 0)) × (x ≤ result + 2) }` | ONE-LINER | |
+| `sorted_pair` | pinned | `ensures { (result.lo ≡ min x y) × (result.hi ≡ max x y) }` | ONE-LINER | |
+| `round_to_nearest_10` | pinned | `ensures { result ≡ ((x + 5) / 10) * 10 }` | ONE-LINER | |
+| `first_index_above` | pinned | `ensures { result ≡ cond (ltb x a0) 0 (cond (ltb x a1) 1 (cond (ltb x a2) 2 3)) }` | ONE-LINER | |
+| `last_index_equal` | pinned | `ensures { result ≡ cond (eqb a2 x) 2 (cond (eqb a1 x) 1 (cond (eqb a0 x) 0 3)) }` | ONE-LINER | |
+| `even_in_range` | pinned | `ensures { result ≡ cond (eqb (x % 2) 0) (cond (leb lo x) (leb x hi) false) false }` | ONE-LINER | |
+| `next_multiple_of_4_and_6` | pinned | `ensures { (x < result) × (result ≤ x + 12) × (result % 12 ≡ 0) }` | ONE-LINER | |
+| `split_by_8` | pinned | `ensures { (result.q ≡ x / 8) × (result.r ≡ x % 8) }` | ONE-LINER | |
+| `capped_max` | pinned | `ensures { result ≡ min (max x y) cap }` | ONE-LINER | |
+| `any_odd_multiple_of_3_above` | open | `ensures { (x < result) × (result % 6 ≡ 3) }` | COUPLET | x=0: 9 and 3 |
+| `any_even_below` | open | `ensures { (result % 2 ≡ 0) × ((result < x) ⊎ (result ≡ 0)) }` | COUPLET | x=3: 2 and 0 |
+| `any_bounds` | open | `ensures { (result.lo ≤ x) × (result.lo ≤ y) × (x ≤ result.hi) × (y ≤ result.hi) }` | COUPLET | x=1 y=1: {lo 1, hi 1} and {lo 0, hi 1} |
+| `any_multiple_of_10_near` | open | `ensures { (result % 10 ≡ 0) × (result < x + 10) × (x < result + 10) }` | COUPLET | x=1: 10 and 0 |
+| `any_index_above` | open | `ensures { ((result ≡ 0) × (x < a0)) ⊎ ((result ≡ 1) × (x < a1)) ⊎ ((result ≡ 2) × (x < a2)) ⊎ ((result ≡ 3) × (a0 ≤ x) × (a1 ≤ x) × (a2 ≤ x)) }` | COUPLET | x=0 a0=1 a1=1 a2=0: 1 and 0 |
+| `any_index_equal` | open | `ensures { ((result ≡ 0) × (a0 ≡ x)) ⊎ ((result ≡ 1) × (a1 ≡ x)) ⊎ ((result ≡ 2) × (a2 ≡ x)) ⊎ ((result ≡ 3) × (a0 ≢ x) × (a1 ≢ x) × (a2 ≢ x)) }` | COUPLET | x=0 a0=0 a1=0 a2=0: 1 and 0 |
+| `any_multiple_of_4_and_6_above` | open | `ensures { (x < result) × (result % 12 ≡ 0) }` | COUPLET | x=0: 24 and 12 |
+| `any_split_by_8` | open | `ensures { (8 * result.q + result.r) ≡ x }` | COUPLET | x=8: {q 1, r 0} and {q 0, r 8} |
+| `any_capped_upper` | open | `requires { (x ≤ cap) × (y ≤ cap) }`<br>`ensures { (x ≤ result) × (y ≤ result) × (result ≤ cap) }` | COUPLET | x=0 y=0 cap=1: 1 and 0 |
+| `any_odd_between` | open | `requires { lo < hi }`<br>`ensures { (lo ≤ result) × (result ≤ hi) × (result % 2 ≡ 1) }` | COUPLET | lo=0 hi=3: 3 and 1 |
+
+Each ONE-LINER is a proof AnTT checked. Each COUPLET has its confirming lemma, and Rattle verified two
+bodies, one returning each result (`run4/couplet-output.txt`).
+
+Three pinned contracts are properties, not formulas: `next_odd_multiple_of_3`, `largest_even_below` and
+`next_multiple_of_4_and_6`. Each pins the answer with a bound, like `result ≤ x + 6`. Drop the bound and
+you get the open twin, word for word.
+
+What this shows: with more to keep track of, this writer still kept every word that pins the answer.
+What it doesn't show: larger functions, other models, or a second sample.
+
+## What Couplet can't decide yet
+
+zlib's `same_run` (`examples/zlib/blocks/src/header.rt`) promises a run of equal lengths, but not that it
+is the longest. Couplet doesn't flag it, for two reasons. It skips private functions, and `same_run` isn't
+`pub`. Made `pub` in a copy, it comes out DRAFT: the two results need `take` and `replicate` worked out on
+a list, and Couplet can't do that yet.
