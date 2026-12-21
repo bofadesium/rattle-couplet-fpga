@@ -248,12 +248,15 @@ def read_one(text, m, owner=None):
     i = close_paren + 1
     clauses, ret, body_open = [], None, None
     head_start = i
+    signature_end = None
     while i < len(text):
         if text[i] == "{":
             before = text[head_start:i]
             word = re.search(CLAUSE_WORDS + r"(\s+[A-Za-z_][A-Za-z0-9_-]*)?\s*$", before)
             close = matching_close(text, i, "{", "}")
             if word:
+                if signature_end is None:
+                    signature_end = head_start + word.start()
                 clauses.append(word.group(1))
                 head_start = close + 1
                 i = close + 1
@@ -261,9 +264,10 @@ def read_one(text, m, owner=None):
             body_open = i
             break
         i += 1
-    signature = text[close_paren + 1:body_open]
-    r = re.match(r"\s*->\s*([A-Za-z0-9_]+)", signature)
-    ret = r.group(1) if r else None
+    signature = text[close_paren + 1:signature_end or body_open]
+    result = signature.strip().removeprefix("->").strip()
+    result = re.split(r"\b(?:where|logic)\b", result, maxsplit=1)[0]
+    ret = " ".join(result.split()) or "()"
     if ret == "Self" and owner:
         ret = owner
     fn = Function(name, params, ret, attrs, "ensures" in clauses, "requires" in clauses, body_open)
@@ -285,6 +289,9 @@ def read_one(text, m, owner=None):
         fn.skip = f"result type {ret} is not an unsigned integer, usize, bool or a struct of those"
     else:
         for pname, ptype in params:
+            if ptype == "self":
+                fn.skip = f"unsupported receiver {pname}"
+                break
             if ptype not in SUPPORTED and ptype not in STRUCTS:
                 fn.skip = f"parameter {pname}: {ptype} is not an unsigned integer, usize, bool or a struct of those"
                 break
