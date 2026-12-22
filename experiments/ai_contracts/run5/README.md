@@ -5,9 +5,15 @@ result, is the contract tight? If it leaves room, is the contract loose?
 
 ## Results
 
-The pattern holds for all 57 contracts that build. All 30 pinned samples are ONE-LINER.
-Of the 30 open samples, 27 are COUPLET. The only gap is `some_byte`. All three samples
-fail to build, so the pattern is untested there.
+The pattern holds for all 57 samples that build. All 30 pinned samples are ONE-LINER.
+Of the 30 open samples, 27 are COUPLET.
+
+The 60 samples are 23 distinct contracts, not 60. For 18 of the 20 functions, all three
+samples are the same text. `some_prefix` has two versions and `some_byte` has three.
+20 of the 23 got a verdict: 10 pinned, all ONE-LINER, and 10 open, all COUPLET.
+The other 3 are the `some_byte` versions, and none of them builds.
+
+So `some_byte` is untested, not a pass or a fail. Couplet had nothing to check.
 
 Couplet `a6f32ea` checked all 60 crates, one at a time. AnTT proved uniqueness in 30 cases
 and confirmed the two results below in 27. Rattle verified all 54 witness bodies.
