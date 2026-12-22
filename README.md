@@ -128,8 +128,19 @@ Two were loose and one was DRAFT.
 The other loose contract was zlib's [`equal_bytes`](https://github.com/anthropics/rattle/issues/1505).
 At `a = 0`, `b = 256`, both 0 and 1 pass.
 
-**The zlib match helpers are loose on purpose.** The compressor needs a valid match.
+**Loose, and probably fine: the zlib match helpers.** The compressor needs a valid match.
 Choosing a shorter one can change the compressed size. Decompression still gives you the same bytes.
+A Rattle author explains this for `equal_bytes` in a reply on X.
+
+The [zlib ledger](examples/zlib.ledger.json) accepts `equal_bytes` as FREE VERSE.
+In our reading, the same reasoning applies to `match8`, `match16`, `match32`, `match_about`,
+`extend_match` and `header::same_run`.
+
+```bash
+COUPLET_LEDGER=examples/zlib.ledger.json ./couplet check --private --no-fail examples/zlib/bytes examples/zlib/blocks
+```
+
+All seven show as FREE VERSE. A changed contract that still allows two answers shows as REVISED.
 
 With byte slices, Couplet finds five more COUPLETs in zlib's `bytes` crate. Give `match8` eight
 zeroes and compare position 0 with itself. Both 0 and 1 pass. `match16`, `match32`, `match_about`
