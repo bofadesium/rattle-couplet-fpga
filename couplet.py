@@ -615,6 +615,105 @@ def probe_lemmas(f, lemmas):
                f"couplet-probe-req-{f.cname} ct cc {args} h = h")
 
 
+HASH_PREFIX = "full-"
+FULL_BAD = ("…", "cut:", "(unfolded", "couplet_old_", "-as-written")
+
+
+def contract_hash(text):
+    return HASH_PREFIX + hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def is_full_hash(value):
+    return isinstance(value, str) and value.startswith(HASH_PREFIX)
+
+
+def probe_is_full(text):
+    return isinstance(text, str) and "…" not in text
+
+
+def full_contract_lemma(f):
+    """Force AnTT to print the whole unfolded requires × ensures in a refused hole error."""
+    olds = [f"couplet_old_{i}" for i in range(len(f.params))] + ["couplet_old_result"]
+    news = [f"couplet_in_{i}" for i in range(len(f.params))] + ["couplet_res"]
+    eqs = [f"couplet_eq_{i}" for i in range(len(f.params))] + ["couplet_eq_result"]
+    types = [Ty(t).antt for _, t in f.params] + [Ty(f.ret).antt]
+    binds = " ".join(f"({name} : {ty})" for name, ty in zip(olds + news, types + types))
+    eq_types = " → ".join(f"{old} ≡ {new}" for old, new in zip(olds, news))
+    old_args = " ".join(olds[:-1])
+    req_call = f"{req_name(f)} ct cc {old_args}" if old_args else f"{req_name(f)} ct cc"
+    ens_call = f"{ens_name(f)} ct cc {old_args} {olds[-1]}" if old_args else f"{ens_name(f)} ct cc {olds[-1]}"
+    vars_ = " ".join(olds + news + eqs)
+    return (f"couplet-full-{f.cname} {{𝓁}} : {ctx(f)} {binds}\n"
+            f"    → {eq_types}\n"
+            f"    → {req_call} × {ens_call}\n"
+            f"couplet-full-{f.cname} ct cc {vars_} = simp ({', '.join(eqs)}) ?")
+
+
+def cut_reason(text):
+    if "more than 65536 bytes are shown" in text:
+        return "AnTT cut it: it is over 65536 bytes"
+    if "the first 4096 of" in text and "bytes are shown" in text:
+        return "AnTT cut it: it is over 16384 bytes"
+    if "[cut: the text would exceed the display's cap]" in text:
+        return "AnTT cut it: it hit the display cap"
+    if "…[not reached]" in text:
+        return "AnTT cut it: not reached"
+    for bad in FULL_BAD:
+        if bad in text:
+            return f"full contract text contains {bad}"
+    return None
+
+
+def full_contract_text(block):
+    """Return (text, None) only when the hole error holds the whole unfolded contract.
+    AnTT prints short types on one line and wraps wide types across the `-->` source snippet."""
+    if not isinstance(block, str) or not block:
+        return None, "AnTT gave no hole error"
+    lines = block.splitlines()
+    prefix = "error: this hole needs `"
+    if not lines[0].startswith(prefix):
+        return None, "error is not a hole error"
+    rest = lines[0][len(prefix):]
+    if err := cut_reason(rest):
+        return None, err
+    if rest.rstrip().endswith("`"):
+        text = rest.rstrip()[:-1]
+    elif "`" in rest:
+        return None, "hole error did not keep the full contract on its first line"
+    else:
+        if (len(lines) < 6
+                or not re.match(r"\s*-->\s+\S+:\d+:\d+\s*$", lines[1])
+                or not re.fullmatch(r"\s*\|", lines[2])
+                or not re.match(r"\s*\d+\s*\|", lines[3])
+                or not re.fullmatch(r"\s*\|[\s^~-]*", lines[4])):
+            return None, "hole error did not close its backtick on the first line"
+        parts = [rest]
+        closed = False
+        for line in lines[5:]:
+            if err := cut_reason(line):
+                return None, err
+            if not line.strip() or re.match(r"(error:|found \d+ errors?)", line):
+                break
+            if line.rstrip().endswith("`"):
+                parts.append(line.rstrip()[:-1])
+                closed = True
+                break
+            parts.append(line)
+        if not closed:
+            return None, "hole error did not close its backtick"
+        text = "\n".join(parts)
+    if err := cut_reason(text):
+        return None, err
+    idx = text.rfind("(`")
+    if idx > 0 and text[idx - 1].isspace() and "computes no further" in text[idx:] and text.endswith(")"):
+        text = text[:idx].rstrip()
+    if "`" in text:
+        return None, "hole error kept unexpected backticks in the contract"
+    if not text.strip():
+        return None, "hole error printed an empty contract"
+    return text, None
+
+
 def vacuous_lemma(f):
     _, args, binds, facts = inputs(f)
     hyps = [h for _, h in facts] + [f"{req_name(f)} ct cc {args}"]
@@ -1403,8 +1502,9 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     keep = {}
     for f in checked:
         req, ens, shape = shapes[f.name]
+        both_full = probe_is_full(types.get(("probe-req", f.name))) and probe_is_full(types.get(("probe-ens", f.name)))
         entry = {"function": f.name, "contract": contract_text[f.name],
-                 "hash": hashlib.sha256(contract_text[f.name].encode()).hexdigest()[:16]}
+                 "hash": contract_hash(contract_text[f.name]) if both_full else None}
         grind_name = "grind" if has_slice(f) else "grind (for bool)"
         impossible = [k for k in proved if k[0] == "impossible" and k[1] == f.name]
         if ("vacuous", f.name) in proved:
@@ -1504,6 +1604,34 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
                                "reason": "timeout" if output.startswith("TIMEOUT") else "build"}
     else:
+        need_full = [f for f in checked
+                     if not probe_is_full(types.get(("probe-req", f.name)))
+                     or not probe_is_full(types.get(("probe-ens", f.name)))]
+        if need_full:
+            full_lemmas = Lemmas(crate_name, need_full)
+            for f in need_full:
+                full_lemmas.add(("full", f.name), full_contract_lemma(f))
+            saved_interrupted = dict(interrupted)
+            full_failed, full_broken = run_all(full_lemmas, "full")
+            interrupted.clear()
+            interrupted.update(saved_interrupted)
+            for f in need_full:
+                entry = results[f.name]
+                key = ("full", f.name)
+                if full_broken == "timeout":
+                    text, err = None, "over the 10 minute limit for one crate"
+                elif full_broken:
+                    text, err = None, "the full-contract build failed"
+                elif not full_failed.get(key):
+                    text, err = None, "the hole did not fail, so AnTT didn't print the full contract"
+                else:
+                    text, err = full_contract_text(full_failed[key][0])
+                if text is not None:
+                    entry["contract"] = text
+                    entry["hash"] = contract_hash(text)
+                else:
+                    entry["hash"] = None
+                    entry["hash_error"] = " ".join(err.split())
         for f in checked:
             entry = results[f.name]
             if entry["verdict"] != "loose":
@@ -1524,7 +1652,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 if entry["verdict"] != "loose":
                     continue
                 item = ledger.get(f"{report['crate']}:{f.name}")
-                if item and item.get("hash") == entry["hash"] and "keep" in item:
+                if item and is_full_hash(entry.get("hash")) and item.get("hash") == entry["hash"] and "keep" in item:
                     req, ens, _ = shapes[f.name]
                     keep_checks[f"{report['crate']}:{f.name}"] = check_keep(
                         target, f, item["keep"], req, ens, run_all, run, copy)
@@ -1693,7 +1821,17 @@ def apply_ledger(report, ledger=None):
         key = f"{report['crate']}:{entry['function']}"
         if key in ledger and entry.get("verdict") == "loose":
             item = ledger[key]
-            if item["hash"] != entry["hash"]:
+            stored = item.get("hash")
+            current = entry.get("hash")
+            if not is_full_hash(current):
+                entry["verdict"] = "changed"
+                reason = entry.get("hash_error") or "the full contract couldn't be read"
+                entry["why"] = f"the full contract couldn't be read ({reason}); not FREE VERSE"
+            elif not is_full_hash(stored):
+                entry["verdict"] = "changed"
+                entry["why"] = (f"it was saved before Couplet hashed the full contract; "
+                                f"run `couplet accept {entry['function']} --reason ...` again")
+            elif stored != current:
                 entry["verdict"] = "changed"
                 entry["why"] = (f"the contract changed since it was accepted ({item['reason']}); "
                                 f"run `couplet accept {entry['function']} --reason ...` again if it is still meant to be loose")
@@ -1729,6 +1867,12 @@ def accept(fn, reason, keep=None):
     crate, entry = matches[0]
     if entry.get("verdict") not in ("loose", "changed", "accepted"):
         raise CoupletError(f"{fn} is {entry.get('verdict')}, not loose, so there is nothing to accept")
+    if entry.get("hash_error"):
+        raise CoupletError(f"couldn't read the full contract for {crate}:{name} ({entry['hash_error']})")
+    if "hash" in entry and entry["hash"] is None:
+        raise CoupletError(f"couldn't read the full contract for {crate}:{name}")
+    if not is_full_hash(entry.get("hash")):
+        raise CoupletError("run `couplet check` first")
     keep_text = None
     if keep is not None:
         if err := keep_text_error(keep):
@@ -1741,7 +1885,10 @@ def accept(fn, reason, keep=None):
             why = report.get("error") or f"couldn't check {crate}:{name}"
             raise CoupletError(f"couplet: {why}")
         fresh = report["functions"][0]
-        if fresh.get("hash") and fresh["hash"] != entry["hash"]:
+        if fresh.get("hash_error") or not is_full_hash(fresh.get("hash")):
+            why = fresh.get("hash_error") or "no full contract hash"
+            raise CoupletError(f"couldn't read the full contract for {crate}:{name} ({why})")
+        if fresh["hash"] != entry["hash"]:
             raise CoupletError(f"couplet: {crate}:{name} changed since the last check; run `couplet check` first")
         if fresh.get("verdict") != "loose":
             why = fresh.get("why")

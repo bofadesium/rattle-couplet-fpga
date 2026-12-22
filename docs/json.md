@@ -59,8 +59,11 @@ A byte slice is an array of integers from 0 to 255.
 When requested, `witness` maps each printed result to `accepted` or `refused` for the patched body.
 COUPLET requires the confirming lemma and both verified bodies, even with `--no-witness`.
 
-A function can also have the computed `contract`, its `hash`, notes on `strategies` tried and an
-`existence` note. Use `verdict` for the decision. Ignore fields you don't recognize.
+A function can also have `contract`, its `hash`, `hash_error`, notes on `strategies` tried and an
+`existence` note. `contract` is the full unfolded contract when Couplet could read it whole, or what
+the probe printed when it couldn't. `hash` is `full-` followed by 16 hex digits of SHA-256 over the
+full contract, or `null` if it couldn't be read (`hash_error` gives one line on why).
+Use `verdict` for the decision. Ignore fields you don't recognize.
 
 `work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one
 checked crate. Both use the same entries as stdout.

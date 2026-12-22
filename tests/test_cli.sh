@@ -44,11 +44,18 @@ check "FREE VERSE exits 0" test "$?" -eq 0
 check "accepted shows FREE VERSE" grep -q "FREE VERSE" $tmp/accepted.txt
 python3 -c "
 import json; p = '$COUPLET_LEDGER'; d = json.load(open(p))
-for v in d.values(): v['hash'] = '0000'
+for v in d.values(): v['hash'] = 'full-0000000000000000'
 json.dump(d, open(p, 'w'))"
 run > $tmp/changed.txt
 check "REVISED exits 1" test "$?" -eq 1
 check "a changed contract shows REVISED" grep -q "REVISED" $tmp/changed.txt
+python3 -c "
+import json; p = '$COUPLET_LEDGER'; d = json.load(open(p))
+for v in d.values(): v['hash'] = '0123456789abcdef'
+json.dump(d, open(p, 'w'))"
+run > $tmp/oldfmt.txt
+check "old-format hash exits 1" test "$?" -eq 1
+check "old-format hash shows REVISED and says to accept again" bash -c "grep -q 'REVISED' '$tmp/oldfmt.txt' && grep -q 'before Couplet hashed the full contract' '$tmp/oldfmt.txt' && grep -q 'couplet accept bigger --reason' '$tmp/oldfmt.txt'"
 # Mistakes give one plain line, never a traceback.
 one_line() {  # one_line NEEDLE ARGS...: couplet ARGS fails with a single line holding NEEDLE
   local needle=$1; shift
@@ -172,7 +179,7 @@ check "ledger entry without keep still gives FREE VERSE" bash -c "grep -q 'FREE 
 
 python3 -c "
 import json; p = '$keep_ledger'; d = json.load(open(p))
-for v in d.values(): v['keep'] = 'min result most'; v['hash'] = '0000'
+for v in d.values(): v['keep'] = 'min result most'; v['hash'] = 'full-0000000000000000'
 json.dump(d, open(p, 'w'))"
 COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness cases/keep_match > "$tmp/keep_rev.txt" 2>/dev/null
 check "changed hash with keep exits 1" test "$?" -eq 1
@@ -183,6 +190,186 @@ echo '{}' > "$keep_old_ledger"
 COUPLET_LEDGER="$keep_old_ledger" ./couplet check --no-witness cases/keep_match_old > /dev/null 2>&1
 check "keep_match_old starts as COUPLET" test "$?" -eq 1
 check "keep_match_old refuses min result most" keep_refuse "$keep_old_ledger" "stays fixed" accept match_about --reason x --keep 'min result most'
+
+# A contract change inside the part AnTT hides still shows REVISED.
+hidden_ledger=$tmp/hidden.json
+hidden_copy=work/hidden_contract_copy
+echo '{}' > "$hidden_ledger"
+rm -rf "$hidden_copy"
+mkdir -p work
+cp -r cases/keep_match "$hidden_copy"
+COUPLET_LEDGER="$hidden_ledger" ./couplet check --no-witness "$hidden_copy" > /dev/null 2>&1
+check "hidden_contract starts as COUPLET" test "$?" -eq 1
+COUPLET_LEDGER="$hidden_ledger" ./couplet accept match_about --reason "test hidden change" > /dev/null 2>&1
+check "hidden_contract accepts without --keep" test "$?" -eq 0
+COUPLET_LEDGER="$hidden_ledger" ./couplet check --no-witness "$hidden_copy" > "$tmp/hidden_ok.txt" 2>/dev/null
+check "hidden_contract unchanged exits 0" test "$?" -eq 0
+check "hidden_contract unchanged shows FREE VERSE" grep -q 'FREE VERSE' "$tmp/hidden_ok.txt"
+check "hidden_contract ledger contract has no ellipsis" python3 -c "
+import json; d = json.load(open('$hidden_ledger'))
+v, = d.values()
+assert v['hash'].startswith('full-') and len(v['hash']) == 21
+assert '…' not in v['contract']"
+check "hidden_contract edit changed src/lib.rt" python3 -c "
+from pathlib import Path
+p = Path('$hidden_copy/src/lib.rt')
+before = p.read_text()
+old = '≡ take result (drop b s.now) }'
+new = '≡ take result (drop a s.now) }'
+assert old in before
+after = before.replace(old, new, 1)
+assert after != before
+p.write_text(after)"
+COUPLET_LEDGER="$hidden_ledger" ./couplet check --no-witness "$hidden_copy" > "$tmp/hidden_rev.txt" 2>/dev/null
+check "hidden change exits 1" test "$?" -eq 1
+check "hidden change shows REVISED" grep -q 'REVISED' "$tmp/hidden_rev.txt"
+rm -rf "$hidden_copy"
+
+# Changing a spec abbrev inside the hidden part of a long contract shows REVISED.
+spec_ledger=$tmp/spec_hidden.json
+spec_copy=work/long_contract_copy
+echo '{}' > "$spec_ledger"
+rm -rf "$spec_copy"
+mkdir -p work
+cp -r cases/long_contract "$spec_copy"
+COUPLET_LEDGER="$spec_ledger" ./couplet check --no-witness "$spec_copy" > /dev/null 2>&1
+check "long_contract starts as COUPLET" test "$?" -eq 1
+COUPLET_LEDGER="$spec_ledger" ./couplet accept long_fn --reason "test spec change" > /dev/null 2>&1
+check "long_contract accepts long_fn" test "$?" -eq 0
+COUPLET_LEDGER="$spec_ledger" ./couplet accept very_long_fn --reason "test very long" > /dev/null 2>&1
+check "long_contract accepts very_long_fn" test "$?" -eq 0
+COUPLET_LEDGER="$spec_ledger" ./couplet check --no-witness "$spec_copy" > "$tmp/spec_ok.txt" 2>/dev/null
+check "long_contract unchanged exits 0" test "$?" -eq 0
+check "long_contract unchanged shows FREE VERSE" grep -q 'FREE VERSE' "$tmp/spec_ok.txt"
+check "long_contract ledger contracts have no ellipsis" python3 -c "
+import json; d = json.load(open('$spec_ledger'))
+assert len(d) == 2
+for v in d.values():
+    assert v['hash'].startswith('full-') and len(v['hash']) == 21
+    assert '…' not in v['contract']"
+check "long_contract edit changed specs/Lib.antt" python3 -c "
+from pathlib import Path
+p = Path('$spec_copy/specs/Lib.antt')
+before = p.read_text()
+old = 'hidden_bound a b r = (a ≤ r) × (b ≤ r)'
+new = 'hidden_bound a b r = (a ≤ r) × (0 ≤ r)'
+assert old in before
+after = before.replace(old, new, 1)
+assert after != before
+p.write_text(after)"
+COUPLET_LEDGER="$spec_ledger" ./couplet check --no-witness "$spec_copy" > "$tmp/spec_rev.txt" 2>/dev/null
+check "hidden spec change exits 1" test "$?" -eq 1
+check "hidden spec change shows REVISED" grep -q 'REVISED' "$tmp/spec_rev.txt"
+rm -rf "$spec_copy"
+
+# Real AnTT cut output: n=16 (~37 KB) is not cut in `error: this hole needs`, while n=32 (>65536 B)
+# hits `…[cut: the text would exceed the display's cap]`. Using bool keeps very_long_fn loose past the cut.
+cut_ledger=$tmp/cut.json
+cut_copy=work/long_cut_copy
+echo '{}' > "$cut_ledger"
+rm -rf "$cut_copy"
+cp -r cases/long_contract "$cut_copy"
+python3 -c "
+from pathlib import Path
+p = Path('$cut_copy/src/lib.rt')
+t = p.read_text()
+old = '''pub fn very_long_fn(x: u8) -> u8
+    ensures big { specs.rep256 x result }
+{
+    x
+}'''
+new = '''pub fn very_long_fn(x: u8) -> bool
+    ensures big { specs.rep256 x x }
+{
+    true
+}'''
+assert old in t
+p.write_text(t.replace(old, new, 1))"
+COUPLET_LEDGER="$cut_ledger" ./couplet check --no-witness "$cut_copy" > /dev/null 2>&1
+check "cut_copy starts as COUPLET" test "$?" -eq 1
+COUPLET_LEDGER="$cut_ledger" ./couplet accept very_long_fn --reason "test real cut" > /dev/null 2>&1
+check "cut_copy accepts very_long_fn" test "$?" -eq 0
+check "cut_copy edit passes 65536 bytes" python3 -c "
+from pathlib import Path
+p = Path('$cut_copy/specs/Lib.antt')
+t = p.read_text()
+old = 'rep256 x r = rep64 x r × rep64 x r × rep64 x r × rep64 x r'
+new = 'rep256 x r = ' + ' × '.join(['rep64 x r'] * 32)
+assert old in t
+p.write_text(t.replace(old, new, 1))"
+COUPLET_LEDGER="$cut_ledger" ./couplet check --no-witness --json "$cut_copy" > "$tmp/cut_rev.json" 2>/dev/null
+check "cut contract exits 1" test "$?" -eq 1
+check "cut contract JSON shows REVISED, null hash, and cut hash_error" python3 -c "
+import json
+d = json.load(open('$tmp/cut_rev.json'))
+e, = [f for f in d['crates'][0]['functions'] if f['function'] == 'very_long_fn']
+assert e['verdict'] == 'changed', e
+assert e['hash'] is None, e
+assert 'cut' in e['hash_error'].lower(), e
+assert 'could' in e['why'] and 'read' in e['why'] and '\n' not in e['why'], e"
+COUPLET_LEDGER="$cut_ledger" ./couplet check --no-witness "$cut_copy" > "$tmp/cut_rev.txt" 2>/dev/null
+check "cut contract table shows REVISED" bash -c "grep -q 'REVISED' '$tmp/cut_rev.txt' && grep -q \"full contract couldn't be read\" '$tmp/cut_rev.txt'"
+cut_refuse() {
+  local before=$tmp/cut_before.json
+  cp "$cut_ledger" "$before"
+  local out rc
+  out=$(COUPLET_LEDGER="$cut_ledger" ./couplet accept very_long_fn --reason "should refuse" 2>&1); rc=$?
+  [ "$rc" -eq 2 ] || return 1
+  [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] || return 1
+  printf '%s' "$out" | grep -q "couldn't read the full contract for .*very_long_fn" || return 1
+  printf '%s' "$out" | grep -q 'AnTT cut it' || return 1
+  ! printf '%s' "$out" | grep -q '^couplet:' || return 1
+  cmp -s "$before" "$cut_ledger"
+}
+check "accept refuses cut contract (exit 2, plain line, ledger unchanged)" cut_refuse
+rm -rf "$cut_copy"
+
+# A slice function with a contract over 4096 bytes prints on one line with a `computes no further` note.
+slice_ledger=$tmp/long_slice.json
+slice_copy=work/long_slice_copy
+echo '{}' > "$slice_ledger"
+rm -rf "$slice_copy"
+cp -r cases/long_contract "$slice_copy"
+cat > "$slice_copy/src/lib.rt" <<'EOF'
+#![targets("x86_64-linux")]
+
+#[total]
+pub fn long_slice(s: &[u8]) -> bool
+    ensures big { specs.rep256 (length s.now) (length s.now) }
+{
+    true
+}
+EOF
+COUPLET_LEDGER="$slice_ledger" ./couplet check --no-witness "$slice_copy" > /dev/null 2>&1
+check "long_slice starts as COUPLET" test "$?" -eq 1
+COUPLET_LEDGER="$slice_ledger" ./couplet accept long_slice --reason "test long slice" > /dev/null 2>&1
+check "long_slice accepts (exit 0)" test "$?" -eq 0
+check "long_slice ledger drops note and backticks" python3 -c "
+import json
+d = json.load(open('$slice_ledger'))
+v, = d.values()
+assert v['hash'].startswith('full-') and len(v['hash']) == 21, v['hash']
+assert len(v['contract']) > 4096, len(v['contract'])
+assert 'computes no further' not in v['contract']
+assert chr(96) not in v['contract']
+assert '…' not in v['contract']"
+COUPLET_LEDGER="$slice_ledger" ./couplet check --no-witness "$slice_copy" > "$tmp/slice_ok.txt" 2>/dev/null
+check "long_slice unchanged exits 0" test "$?" -eq 0
+check "long_slice unchanged shows FREE VERSE" grep -q 'FREE VERSE' "$tmp/slice_ok.txt"
+check "long_slice edit changed specs/Lib.antt" python3 -c "
+from pathlib import Path
+p = Path('$slice_copy/specs/Lib.antt')
+before = p.read_text()
+old = '(x ≤ r + 4)'
+new = '(x ≤ r + 5)'
+assert old in before
+after = before.replace(old, new, 1)
+assert after != before
+p.write_text(after)"
+COUPLET_LEDGER="$slice_ledger" ./couplet check --no-witness "$slice_copy" > "$tmp/slice_rev.txt" 2>/dev/null
+check "long_slice spec change exits 1" test "$?" -eq 1
+check "long_slice spec change shows REVISED" grep -q 'REVISED' "$tmp/slice_rev.txt"
+rm -rf "$slice_copy"
 
 rm -rf "$tmp"
 echo "$failures failed"
