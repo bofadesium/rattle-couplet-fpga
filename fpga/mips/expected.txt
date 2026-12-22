@@ -5,3 +5,20 @@ REG_TB does not compile
 TOP_LEVEL_TB correct=10 incorrect=1
 ALU_CHECK cases=100501 result=0 sign=0 magnitude=0 overflow_add=0 overflow_sub=9913 overflow_compare=15074
 ALU_CHECK equal_pairs=13 zero_seen_high=0 greater_than_differs_if_signed=10074
+fixed_TOP_LEVEL_TB correct=10 incorrect=1
+rtl_examples r6 = 5 + 6: wanted=11 one_slot=0 held=11
+rtl_examples r6 = 15 - 30: wanted=-15 one_slot=0 held=15
+rtl_examples r4 = word 10 + 3: wanted=113 one_slot=100 held=100
+rtl_examples store in word 10 + 3: wanted=13 one_slot=0 held=0
+rtl_examples branch to slot 9 if 7 = 7: wanted=9 one_slot=no_jump held=no_jump
+rtl_examples TOP_LEVEL_TB's add with switch=0: wanted=11 registers_0_and_0=0 registers_5_and_6=0
+rtl_examples TOP_LEVEL_TB's add with switch=1: wanted=11 registers_0_and_0=0 registers_5_and_6=11
+fixed_examples r6 = 5 + 6: wanted=11 one_slot=11 held=11
+fixed_examples r6 = 15 - 30: wanted=-15 one_slot=-15 held=-15
+fixed_examples r4 = word 10 + 3: wanted=113 one_slot=113 held=113
+fixed_examples store in word 10 + 3: wanted=13 one_slot=13 held=13
+fixed_examples branch to slot 9 if 7 = 7: wanted=9 one_slot=9 held=9
+fixed_examples TOP_LEVEL_TB's add with switch=0: wanted=11 registers_0_and_0=0 registers_5_and_6=0
+fixed_examples TOP_LEVEL_TB's add with switch=1: wanted=11 registers_0_and_0=0 registers_5_and_6=11
+rtl_programs programs=5000 wrong=5000 instructions=8941 loads=1787 stores=1833 branches_taken=509
+fixed_programs programs=5000 wrong=0 instructions=255241 loads=47446 stores=46848 branches_taken=31806

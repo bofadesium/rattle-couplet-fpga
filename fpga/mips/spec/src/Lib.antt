@@ -1,5 +1,7 @@
 -- What the MIPS processor's ALU has to answer, and a circuit that always answers it.
 -- Part 1 is the promise and part 2 the circuit. Read those. AnTT checks that they fit.
+-- Instruction.antt does the same for a whole instruction.
+pub mod Instruction
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌<◌ as ◌<ₙ◌
 from native.Bool use eqb, leb, ltb
 from native.Decide use dec_lt, ℕ_discrete
@@ -67,11 +69,12 @@ record Contract (op : Op) (a b : ℕ) (o : Answer) : Type 0 where
 -- ── 2. The circuit
 
 mutual
-  -- fifteen wires
+  -- Fifteen wires. The ALU gets A and B. The others are for Instruction.antt.
   data Word : Type 0 where
-    A B : Word
+    A B M T D PC : Word
     number : ℕ → Word
     plus minus : Word → Word → Word
+    last_six : Word → Word
     pick : Bit → Word → Word → Word
 
   -- one wire
@@ -86,15 +89,24 @@ record Inputs : Type 0 where
   op : ℕ
   a : ℕ
   b : ℕ
+  m : ℕ
+  t : ℕ
+  d : ℕ
+  pc : ℕ
 
 -- What each part does. print.py writes the same thing in Verilog.
 mutual
   word : Word → Inputs → ℕ
   word A i = i.a
   word B i = i.b
+  word M i = i.m
+  word T i = i.t
+  word D i = i.d
+  word PC i = i.pc
   word (number n) i = n % 32768
   word (plus x y) i = (word x i +ₙ word y i) % 32768
   word (minus x y) i = (word x i +ₙ (32768 -ₙ word y i)) % 32768
+  word (last_six x) i = word x i % 64
   word (pick c x y) i = cond (bit c i) (word x i) (word y i)
 
   bit : Bit → Inputs → Bool
@@ -159,7 +171,7 @@ code less = 6
 code unused = 7
 
 at : Op → ℕ → ℕ → Inputs
-at op a b = record { op = code op; a = a; b = b }
+at op a b = record { op = code op; a = a; b = b; m = 0; t = 0; d = 0; pc = 0 }
 
 -- ── 3. The proofs
 
@@ -275,21 +287,36 @@ either_fits : (p : Bool) (x y : ℕ) → x <ₙ 32768 → y <ₙ 32768 → cond 
 either_fits true x y hx hy = hx
 either_fits false x y hx hy = hy
 
--- Every word fits on fifteen wires.
-fits : (w : Word) (i : Inputs) → i.a <ₙ 32768 → i.b <ₙ 32768 → word w i <ₙ 32768
+record Fits (i : Inputs) : Type 0 where
+  a : i.a <ₙ 32768
+  b : i.b <ₙ 32768
+  m : i.m <ₙ 32768
+  t : i.t <ₙ 32768
+  d : i.d <ₙ 32768
+  pc : i.pc <ₙ 32768
+
+-- When the inputs fit on fifteen wires, so does every word.
+fits : (w : Word) (i : Inputs) → Fits i → word w i <ₙ 32768
 unfolding word
-fits A i ha hb = ha
-fits B i ha hb = hb
-fits (number n) i ha hb = omega
-fits (plus x y) i ha hb = omega
-fits (minus x y) i ha hb = omega
-fits (pick c x y) i ha hb = either_fits (bit c i) _ _ (fits x i ha hb) (fits y i ha hb)
+fits A i h = h.a
+fits B i h = h.b
+fits M i h = h.m
+fits T i h = h.t
+fits D i h = h.d
+fits PC i h = h.pc
+fits (number n) i h = omega
+fits (plus x y) i h = omega
+fits (minus x y) i h = omega
+fits (last_six x) i h = omega
+fits (pick c x y) i h = either_fits (bit c i) _ _ (fits x i h) (fits y i h)
 
 -- The circuit keeps the contract, for every operation and all fifteen-bit A and B.
 alu_right : (op : Op) (a b : ℕ) → a <ₙ 32768 → b <ₙ 32768 → Contract op a b (run alu (at op a b))
 unfolding run alu word bit at
 alu_right op a b ha hb =
-    let small : (run alu (at op a b)).result <ₙ 32768 = fits alu.result (at op a b) ha hb in
+    let small : (run alu (at op a b)).result <ₙ 32768 =
+      fits alu.result (at op a b)
+        (record { a = ha; b = hb; m = omega; t = omega; d = omega; pc = omega }) in
     record {
       computes = computes_right op a b ha hb;
       sign = sign_right _ small;

@@ -1,0 +1,467 @@
+-- What one instruction has to do to the registers, the data memory and the program counter,
+-- and a circuit that always does it. Part 1 is the promise and part 2 the circuit, as in Lib.antt.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌<◌ as ◌<ₙ◌
+from mips use
+    A, Answer, B, Bit, Cases, Computes, Contract, D, Inputs, M, Op, PC, T, Word, above, add, bit,
+    both, cases, code, either, either_fits, equal, greater, last_six, less, load, minus, number,
+    op_is, pick, plus, same, store, subtract, unused, value, word
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from native.Int use division, linear, nat_abs, of_nat, ℤ, ◌%◌ as ◌%ᶻ◌, ◌+◌, ◌-◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ── 1. The contract
+
+-- An operation and three numbers from 0 to 15. s and t are the registers to read. d is the register
+-- that add and subtract write, the slot that a branch goes to, or the offset of a load or store.
+record Instruction : Type 0 where
+  op : Op
+  s : ℕ
+  t : ℕ
+  d : ℕ
+
+-- next is the slot of the next instruction, 0 to 63. There are 16 registers and 64 words of memory,
+-- fifteen bits each.
+record State : Type 0 where
+  next : ℕ
+  register : ℕ → ℕ
+  memory : ℕ → ℕ
+
+-- The signed number that the four bits of d stand for: 0 to 7, then -8 to -1.
+abbrev offset : ℕ → ℤ
+offset d = cond (ltb d 8) (of_nat d) (of_nat d - of_nat 16)
+
+-- Where a load or store goes: register s plus the offset, wrapped around at 64.
+abbrev address : Instruction → State → ℕ
+address i now = nat_abs ((value (now.register i.s) + offset i.d) %ᶻ of_nat 64)
+
+-- Slot n gets the last fifteen bits of v, and no other slot changes.
+record Writes (n : ℕ) (v : ℤ) (before after : ℕ → ℕ) : Type 0 where
+  there : of_nat (after n) ≡ v %ᶻ of_nat 32768
+  elsewhere : (k : ℕ) → ¬ (k ≡ n) → after k ≡ before k
+
+-- No slot changes.
+abbrev Keeps : (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Keeps before after = (k : ℕ) → after k ≡ before k
+
+abbrev Registers : Op → Instruction → State → (ℕ → ℕ) → Type 0
+Registers store i now = Keeps now.register
+Registers add i now = Writes i.d (value (now.register i.s) + value (now.register i.t)) now.register
+Registers subtract i now =
+    Writes i.d (value (now.register i.s) - value (now.register i.t)) now.register
+Registers load i now = Writes i.t (of_nat (now.memory (address i now))) now.register
+Registers equal i now = Keeps now.register
+Registers greater i now = Keeps now.register
+Registers less i now = Keeps now.register
+Registers unused i now = Keeps now.register
+
+abbrev Memory : Op → Instruction → State → (ℕ → ℕ) → Type 0
+Memory store i now = Writes (address i now) (of_nat (now.register i.t)) now.memory
+Memory add i now = Keeps now.memory
+Memory subtract i now = Keeps now.memory
+Memory load i now = Keeps now.memory
+Memory equal i now = Keeps now.memory
+Memory greater i now = Keeps now.memory
+Memory less i now = Keeps now.memory
+Memory unused i now = Keeps now.memory
+
+-- A branch is taken when the operation is equal and the two registers are.
+abbrev Taken : Instruction → State → Type 0
+Taken i now = (i.op ≡ equal) × (now.register i.s ≡ now.register i.t)
+
+record Step (i : Instruction) (now after : State) : Type 0 where
+  registers : Registers i.op i now after.register
+  memory : Memory i.op i now after.memory
+  taken : Taken i now → after.next ≡ i.d
+  not_taken : ¬ Taken i now → after.next ≡ (now.next +ₙ 1) % 64
+
+-- ── 2. The circuit
+
+-- A and B are registers s and t, and M is the word at the address.
+-- taken says whether next is a branch's target. processor.sh needs to know which.
+record Parts : Type 0 where
+  address : Word
+  reg_write : Bit
+  reg_to : Word
+  reg_value : Word
+  mem_write : Bit
+  taken : Bit
+  next : Word
+
+step : Parts
+step =
+    let offset : Word = pick (above D (number 7)) (minus D (number 16)) D in
+    let taken : Bit = both (op_is 4) (same A B) in
+    record {
+      address = last_six (plus A offset);
+      reg_write = either (op_is 1) (either (op_is 2) (op_is 3));
+      reg_to = pick (op_is 3) T D;
+      reg_value = pick (op_is 3) M (pick (op_is 2) (minus A B) (plus A B));
+      mem_write = op_is 0;
+      taken = taken;
+      next = pick taken D (last_six (plus PC (number 1)));
+    }
+
+sees : Instruction → State → ℕ → Inputs
+sees i now m = record {
+  op = code i.op;
+  a = now.register i.s;
+  b = now.register i.t;
+  m = m;
+  t = i.t;
+  d = i.d;
+  pc = now.next;
+}
+
+-- When on, slot n becomes w. The other slots stay.
+write : Bool → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+write on n w before k = cond (on && eqb k n) w (before k)
+
+-- One instruction. The address doesn't depend on M, so it comes first. Then the memory is read.
+place : Instruction → State → ℕ
+place i now = word step.address (sees i now 0)
+
+after : Instruction → State → State
+after i now =
+    let all : Inputs = sees i now (now.memory (place i now)) in
+    record {
+      next = word step.next all;
+      register =
+          write (bit step.reg_write all) (word step.reg_to all) (word step.reg_value all)
+            now.register;
+      memory = write (bit step.mem_write all) (place i now) (now.register i.t) now.memory;
+    }
+
+-- ── 3. The proofs
+
+-- Everything is in its range.
+record Fine (now : State) : Type 0 where
+  next : now.next <ₙ 64
+  register : (k : ℕ) → now.register k <ₙ 32768
+  memory : (k : ℕ) → now.memory k <ₙ 32768
+
+abbrev Offsets : ℕ → Type 0
+Offsets d =
+    ((d <ₙ 8) × (ltb d 8 ≡ true) × (ltb 7 d ≡ false))
+    ⊎ ((7 <ₙ d) × (ltb d 8 ≡ false) × (ltb 7 d ≡ true))
+
+offsets : (d : ℕ) → Offsets d
+offsets d = grind_qf
+
+place_right : (i : Instruction) (now : State) → i.d <ₙ 16 → Fine now → place i now ≡ address i now
+unfolding place step sees word bit
+place_right i now hd h = by_case (offsets i.d) (cases (now.register i.s))
+  where
+    by_case : Offsets i.d → Cases (now.register i.s) → place i now ≡ address i now
+    by_case (inl p) (inl q) = simp (p.1, p.2, q.2) (omega (linear, division, hd))
+    by_case (inl p) (inr q) = simp (p.1, p.2, q.2) (omega (linear, division, hd, h.register i.s))
+    by_case (inr p) (inl q) = simp (p.1, p.2, q.2) (omega (linear, division, hd))
+    by_case (inr p) (inr q) = simp (p.1, p.2, q.2) (omega (linear, division, hd, h.register i.s))
+
+written : (n w : ℕ) (before : ℕ → ℕ) → write true n w before n ≡ w
+unfolding write
+written n w before = grind_qf
+
+untouched :
+    (on : Bool) (n w : ℕ) (before : ℕ → ℕ) (k : ℕ) → ¬ (k ≡ n) → write on n w before k ≡ before k
+unfolding write
+untouched on n w before k other = grind_qf
+
+-- Writing w keeps the promise for v when w is the last fifteen bits of v.
+writes : (n w : ℕ) (v : ℤ) (before : ℕ → ℕ)
+    → of_nat w ≡ v %ᶻ of_nat 32768
+    → Writes n v before (write true n w before)
+writes n w v before e = record {
+  there = ap of_nat (written n w before) ∙ e;
+  elsewhere = untouched true n w before;
+}
+
+-- A word that fits is its own last fifteen bits.
+itself : (w : ℕ) → w <ₙ 32768 → of_nat w ≡ of_nat w %ᶻ of_nat 32768
+itself w h = omega (linear, division, h)
+
+make : Op → ℕ → ℕ → ℕ → Instruction
+make op s t d = record { op = op; s = s; t = t; d = d }
+
+registers_right : (op : Op) (s t d : ℕ) (now : State)
+    → d <ₙ 16
+    → Fine now
+    → Registers op (make op s t d) now (after (make op s t d) now).register
+unfolding after step sees word bit code write make
+registers_right store s t d now hd h = λ k. refl
+registers_right add s t d now hd h =
+    writes d _ _ now.register
+      (omega (linear, division, cases (now.register s), cases (now.register t)))
+registers_right subtract s t d now hd h =
+    writes d _ _ now.register
+      (omega (linear, division, cases (now.register s), cases (now.register t)))
+registers_right load s t d now hd h = writes t _ _ now.register (
+    itself _ (h.memory _)
+    ∙ ap (λ k. of_nat (now.memory k) %ᶻ of_nat 32768) (place_right (make load s t d) now hd h))
+registers_right equal s t d now hd h = λ k. refl
+registers_right greater s t d now hd h = λ k. refl
+registers_right less s t d now hd h = λ k. refl
+registers_right unused s t d now hd h = λ k. refl
+
+memory_right : (op : Op) (s t d : ℕ) (now : State)
+    → d <ₙ 16
+    → Fine now
+    → Memory op (make op s t d) now (after (make op s t d) now).memory
+unfolding after step sees word bit code write make
+memory_right store s t d now hd h =
+    subst
+      (λ n.
+        Writes n (of_nat (now.register t)) now.memory
+          (write true (place (make store s t d) now) (now.register t) now.memory))
+      (place_right (make store s t d) now hd h) (writes _ _ _ now.memory (itself _ (h.register t)))
+memory_right add s t d now hd h = λ k. refl
+memory_right subtract s t d now hd h = λ k. refl
+memory_right load s t d now hd h = λ k. refl
+memory_right equal s t d now hd h = λ k. refl
+memory_right greater s t d now hd h = λ k. refl
+memory_right less s t d now hd h = λ k. refl
+memory_right unused s t d now hd h = λ k. refl
+
+taken_right : (i : Instruction) (now : State) → Taken i now → (after i now).next ≡ i.d
+unfolding after step sees word bit code
+taken_right i now t = grind_qf
+
+-- The taken wire is on exactly when the branch is taken.
+wire_right : (op : Op) (s t d : ℕ) (now : State) (m : ℕ)
+    → (bit step.taken (sees (make op s t d) now m) ≡ true) ↔ Taken (make op s t d) now
+unfolding step sees bit word code make
+wire_right store s t d now m = grind_qf
+wire_right add s t d now m = grind_qf
+wire_right subtract s t d now m = grind_qf
+wire_right load s t d now m = grind_qf
+wire_right equal s t d now m = grind_qf
+wire_right greater s t d now m = grind_qf
+wire_right less s t d now m = grind_qf
+wire_right unused s t d now m = grind_qf
+
+not_taken_right : (op : Op) (s t d : ℕ) (now : State)
+    → d <ₙ 16
+    → Fine now
+    → ¬ Taken (make op s t d) now
+    → (after (make op s t d) now).next ≡ (now.next +ₙ 1) % 64
+unfolding after step sees word bit code make
+not_taken_right store s t d now hd h n = omega (linear, division, h.next)
+not_taken_right add s t d now hd h n = omega (linear, division, h.next)
+not_taken_right subtract s t d now hd h n = omega (linear, division, h.next)
+not_taken_right load s t d now hd h n = omega (linear, division, h.next)
+not_taken_right equal s t d now hd h n = by_case (ℕ_discrete (now.register s) (now.register t))
+  where
+    by_case :
+        Dec (now.register s ≡ now.register t)
+        → (after (make equal s t d) now).next ≡ (now.next +ₙ 1) % 64
+    by_case (yes e) = absurd (n (refl, e))
+    by_case (no differ) = grind_qf
+not_taken_right greater s t d now hd h n = omega (linear, division, h.next)
+not_taken_right less s t d now hd h n = omega (linear, division, h.next)
+not_taken_right unused s t d now hd h n = omega (linear, division, h.next)
+
+-- The circuit keeps the contract, whatever the registers, the memory and the instruction hold.
+step_right : (i : Instruction) (now : State) → i.d <ₙ 16 → Fine now → Step i now (after i now)
+unfolding make
+step_right i now hd h = record {
+  registers = registers_right i.op i.s i.t i.d now hd h;
+  memory = memory_right i.op i.s i.t i.d now hd h;
+  taken = taken_right i now;
+  not_taken = not_taken_right i.op i.s i.t i.d now hd h;
+}
+
+next_fits : (p : Bool) (d pc : ℕ) → d <ₙ 16 → cond p d ((pc +ₙ 1) % 32768 % 64) <ₙ 64
+next_fits true d pc h = omega (linear, h)
+next_fits false d pc h = omega
+
+value_fits : (p q : Bool) (a b m : ℕ)
+    → m <ₙ 32768
+    → cond p m (cond q ((a +ₙ (32768 -ₙ b)) % 32768) ((a +ₙ b) % 32768)) <ₙ 32768
+value_fits true q a b m h = h
+value_fits false true a b m h = omega
+value_fits false false a b m h = omega
+
+-- And the next instruction finds everything in its range again.
+stays_fine : (i : Instruction) (now : State) → i.d <ₙ 16 → Fine now → Fine (after i now)
+unfolding after step sees word write
+stays_fine i now hd h = record {
+  next = next_fits _ i.d now.next hd;
+  register = λ k.
+      either_fits _ _ _ (value_fits _ _ (now.register i.s) (now.register i.t) _ (h.memory _))
+        (h.register k);
+  memory = λ k. either_fits _ _ _ (h.register i.t) (h.memory k);
+}
+
+same_writes : {n : ℕ} {v : ℤ} {before f g : ℕ → ℕ}
+    → Writes n v before f
+    → Writes n v before g
+    → (k : ℕ) → f k ≡ g k
+same_writes {n} {v} {before} {f} {g} h₁ h₂ k = by_case (ℕ_discrete k n)
+  where
+    by_case : Dec (k ≡ n) → f k ≡ g k
+    by_case (yes e) = subst (λ j. f j ≡ g j) (sym e) (omega (linear, h₁.there, h₂.there))
+    by_case (no other) = h₁.elsewhere k other ∙ sym (h₂.elsewhere k other)
+
+same_keeps : {before f g : ℕ → ℕ} → Keeps before f → Keeps before g → (k : ℕ) → f k ≡ g k
+same_keeps h₁ h₂ k = h₁ k ∙ sym (h₂ k)
+
+one_registers : (op : Op) (i : Instruction) (now : State) {f g : ℕ → ℕ}
+    → Registers op i now f
+    → Registers op i now g
+    → (k : ℕ) → f k ≡ g k
+one_registers store i now = same_keeps
+one_registers add i now = same_writes
+one_registers subtract i now = same_writes
+one_registers load i now = same_writes
+one_registers equal i now = same_keeps
+one_registers greater i now = same_keeps
+one_registers less i now = same_keeps
+one_registers unused i now = same_keeps
+
+one_memory : (op : Op) (i : Instruction) (now : State) {f g : ℕ → ℕ}
+    → Memory op i now f
+    → Memory op i now g
+    → (k : ℕ) → f k ≡ g k
+one_memory store i now = same_writes
+one_memory add i now = same_keeps
+one_memory subtract i now = same_keeps
+one_memory load i now = same_keeps
+one_memory equal i now = same_keeps
+one_memory greater i now = same_keeps
+one_memory less i now = same_keeps
+one_memory unused i now = same_keeps
+
+is_equal : (op : Op) → Dec (op ≡ equal)
+is_equal store = no λ e. grind_qf
+is_equal add = no λ e. grind_qf
+is_equal subtract = no λ e. grind_qf
+is_equal load = no λ e. grind_qf
+is_equal equal = yes refl
+is_equal greater = no λ e. grind_qf
+is_equal less = no λ e. grind_qf
+is_equal unused = no λ e. grind_qf
+
+is_taken : (i : Instruction) (now : State) → Dec (Taken i now)
+is_taken i now = both_of (is_equal i.op) (ℕ_discrete (now.register i.s) (now.register i.t))
+  where
+    both_of : Dec (i.op ≡ equal) → Dec (now.register i.s ≡ now.register i.t) → Dec (Taken i now)
+    both_of (yes p) (yes q) = yes (p, q)
+    both_of (no n) q = no λ t. n t.0
+    both_of (yes p) (no n) = no λ t. n t.1
+
+one_next : (i : Instruction) (now a b : State) → Step i now a → Step i now b → a.next ≡ b.next
+one_next i now a b h₁ h₂ = by_case (is_taken i now)
+  where
+    by_case : Dec (Taken i now) → a.next ≡ b.next
+    by_case (yes t) = h₁.taken t ∙ sym (h₂.taken t)
+    by_case (no n) = h₁.not_taken n ∙ sym (h₂.not_taken n)
+
+same_state : {a b : State}
+    → a.next ≡ b.next
+    → ((k : ℕ) → a.register k ≡ b.register k)
+    → ((k : ℕ) → a.memory k ≡ b.memory k)
+    → a ≡ b
+same_state p q r = λ i. record { next = p i; register = λ k. q k i; memory = λ k. r k i }
+
+-- The contract is tight: only one outcome keeps it.
+one_outcome : (i : Instruction) (now a b : State) → Step i now a → Step i now b → a ≡ b
+one_outcome i now a b h₁ h₂ =
+    same_state (one_next i now a b h₁ h₂) (one_registers i.op i now h₁.registers h₂.registers)
+      (one_memory i.op i now h₁.memory h₂.memory)
+
+-- So an outcome keeps the contract exactly when it is the circuit's.
+-- To hold TOP_LEVEL.sv to the contract, it is enough to compare it with the circuit.
+right_iff_same :
+    (i : Instruction) (now a : State) → i.d <ₙ 16 → Fine now → Step i now a ↔ (a ≡ after i now)
+right_iff_same i now a hd h =
+    let right : Step i now (after i now) = step_right i now hd h in
+    (λ k. one_outcome i now _ _ k right, λ e. subst (Step i now) (sym e) right)
+
+-- ── 4. Why TOP_LEVEL_TB can't show 11
+
+-- Any program: one instruction after another, each keeping the contract.
+data Run : State → State → Type 0 where
+  stop : {a : State} → Run a a
+  then : {a b c : State} (i : Instruction) → Step i a b → Run b c → Run a c
+
+record Zeros (now : State) : Type 0 where
+  register : (k : ℕ) → now.register k ≡ 0
+  memory : (k : ℕ) → now.memory k ≡ 0
+
+zero_writes : {n : ℕ} {v : ℤ} {before f : ℕ → ℕ}
+    → v ≡ of_nat 0
+    → ((k : ℕ) → before k ≡ 0)
+    → Writes n v before f
+    → (k : ℕ) → f k ≡ 0
+zero_writes {n} {v} {before} {f} e z h k = by_case (ℕ_discrete k n)
+  where
+    by_case : Dec (k ≡ n) → f k ≡ 0
+    by_case (yes p) = subst (λ j. f j ≡ 0) (sym p) (omega (linear, division, h.there, e))
+    by_case (no other) = h.elsewhere k other ∙ z k
+
+zero_registers : (op : Op) (i : Instruction) (now : State) {f : ℕ → ℕ}
+    → Zeros now
+    → Registers op i now f
+    → (k : ℕ) → f k ≡ 0
+zero_registers store i now z h = λ k. h k ∙ z.register k
+zero_registers add i now z h =
+    zero_writes (simp (z.register i.s, z.register i.t) (omega linear)) z.register h
+zero_registers subtract i now z h =
+    zero_writes (simp (z.register i.s, z.register i.t) (omega linear)) z.register h
+zero_registers load i now z h = zero_writes (ap of_nat (z.memory _)) z.register h
+zero_registers equal i now z h = λ k. h k ∙ z.register k
+zero_registers greater i now z h = λ k. h k ∙ z.register k
+zero_registers less i now z h = λ k. h k ∙ z.register k
+zero_registers unused i now z h = λ k. h k ∙ z.register k
+
+zero_memory : (op : Op) (i : Instruction) (now : State) {f : ℕ → ℕ}
+    → Zeros now
+    → Memory op i now f
+    → (k : ℕ) → f k ≡ 0
+zero_memory store i now z h = zero_writes (ap of_nat (z.register i.t)) z.memory h
+zero_memory add i now z h = λ k. h k ∙ z.memory k
+zero_memory subtract i now z h = λ k. h k ∙ z.memory k
+zero_memory load i now z h = λ k. h k ∙ z.memory k
+zero_memory equal i now z h = λ k. h k ∙ z.memory k
+zero_memory greater i now z h = λ k. h k ∙ z.memory k
+zero_memory less i now z h = λ k. h k ∙ z.memory k
+zero_memory unused i now z h = λ k. h k ∙ z.memory k
+
+-- No instruction brings a number in, so zeros stay zeros.
+still_zeros : {a b : State} → Run a b → Zeros a → Zeros b
+still_zeros stop z = z
+still_zeros (then {a} i h rest) z = still_zeros rest (record {
+  register = zero_registers i.op i a z h.registers;
+  memory = zero_memory i.op i a z h.memory;
+})
+
+zero_or_one : (op : Op) (o : Answer) → Computes op 0 0 o → o.result <ₙ 2
+zero_or_one store o h = omega (linear, h.nothing)
+zero_or_one add o h = omega (linear, division, h.bits)
+zero_or_one subtract o h = omega (linear, division, h.bits)
+zero_or_one load o h = omega (linear, h.nothing)
+zero_or_one equal o h = omega (linear, h.if_so refl)
+zero_or_one greater o h = omega (linear, h.if_not λ l. omega (linear, l))
+zero_or_one less o h = omega (linear, h.if_not λ l. omega (linear, l))
+zero_or_one unused o h = omega (linear, h.nothing)
+
+-- So after any program that starts from zeros, the ALU can show 0 or 1 and nothing else.
+never_11 : {a b : State} (i : Instruction) (o : Answer)
+    → Zeros a
+    → Run a b
+    → Contract i.op (b.register i.s) (b.register i.t) o
+    → ¬ (o.magnitude ≡ 11)
+never_11 {a} {b} i o z run h = by_case (cases o.result)
+  where
+    small : o.result <ₙ 2
+    small =
+        let y : Zeros b = still_zeros run z in
+        zero_or_one i.op o (
+          subst (λ x. Computes i.op x 0 o) (y.register i.s)
+            (subst (λ x. Computes i.op (b.register i.s) x o) (y.register i.t) h.computes))
+
+    by_case : Cases o.result → ¬ (o.magnitude ≡ 11)
+    by_case (inl p) = λ eleven. absurd (omega (linear, small, h.magnitude, eleven, p.2))
+    by_case (inr p) = λ eleven. absurd (omega (linear, small, p.0))

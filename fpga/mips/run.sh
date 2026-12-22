@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Simulates the MIPS design with Verilator and compares the results with expected.txt.
+# Simulates the MIPS design and its corrected copy with Verilator and compares the results with expected.txt.
 # Usage: fpga/mips/run.sh        Logs go to work/fpga-mips/ (ignored by git).
 # Exit 0 means "same as the recorded baseline", which includes known design bugs. See README.md.
 set -uo pipefail
@@ -23,7 +23,7 @@ build_and_run() { # name, sources...
 	fi
 }
 
-names=(alu_testbench CONTROL_TB INST_MEM_TB REG_TB TOP_LEVEL_TB ALU_CHECK)
+names=(alu_testbench CONTROL_TB INST_MEM_TB REG_TB TOP_LEVEL_TB ALU_CHECK fixed_TOP_LEVEL_TB rtl_examples fixed_examples rtl_programs fixed_programs)
 for n in "${names[@]}"; do rm -f "$out/$n.result"; done
 build_and_run alu_testbench rtl/ALU.sv tb/alu_testbench.sv check/STOP.sv &
 build_and_run CONTROL_TB rtl/CONTROL.sv tb/CONTROL_TB.sv check/STOP.sv &
@@ -32,6 +32,13 @@ build_and_run REG_TB rtl/REGISTERS.sv tb/REG_TB.sv check/STOP.sv &
 wait
 build_and_run TOP_LEVEL_TB rtl/*.sv standin/*.sv tb/TOP_LEVEL_TB.sv check/STOP.sv &
 build_and_run ALU_CHECK rtl/ALU.sv check/ALU_CHECK.sv &
+wait
+fixed=(fixed/*.sv rtl/CONTROL.sv rtl/REGISTERS.sv rtl/DATA_MEMORY.sv rtl/INSTRUCTION_MEMORY.sv)
+build_and_run fixed_TOP_LEVEL_TB "${fixed[@]}" standin/*.sv tb/TOP_LEVEL_TB.sv check/STOP.sv &
+build_and_run rtl_examples rtl/*.sv standin/*.sv check/EXAMPLES.sv &
+build_and_run fixed_examples "${fixed[@]}" standin/*.sv check/EXAMPLES.sv &
+build_and_run rtl_programs rtl/*.sv standin/*.sv check/PROGRAMS.sv &
+build_and_run fixed_programs "${fixed[@]}" standin/*.sv check/PROGRAMS.sv &
 wait
 
 for n in "${names[@]}"; do cat "$out/$n.result"; done | tee "$out/actual.txt"

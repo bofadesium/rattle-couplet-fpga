@@ -1,0 +1,23 @@
+rtl/TOP_LEVEL.sv
+operation registers memory    next      screen
+store     same      differs   same      same
+add       differs   same      same      same
+subtract  differs   same      same      same
+load      differs   same      same      same
+equal     same      same      differs   same
+greater   same      same      same      same
+less      same      same      same      same
+unused    same      same      same      same
+fetching an instruction: same, loading one: same
+
+fixed/TOP_LEVEL.sv
+operation registers memory    next      screen
+store     same      same      same      same
+add       same      same      same      same
+subtract  same      same      same      same
+load      same      same      same      same
+equal     same      same      same      same
+greater   same      same      same      same
+less      same      same      same      same
+unused    same      same      same      same
+fetching an instruction: same, loading one: same

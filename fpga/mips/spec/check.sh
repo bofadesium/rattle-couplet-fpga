@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Checks the proofs in src/Lib.antt and that REFERENCE.sv is the circuit they are about.
+# Checks the proofs in src/ and that REFERENCE.sv and STEP.sv are the circuits they are about.
 # Usage: ANTT=/path/to/rattle/antt fpga/mips/spec/check.sh
 # Build AnTT there first: cargo build --release -p antt -p antt-core. Also needs Python 3.
-# ../compare.sh doesn't need AnTT. It reads the committed REFERENCE.sv.
+# ../compare.sh and ../processor.sh don't need AnTT. They read the committed REFERENCE.sv and STEP.sv.
 set -euo pipefail
 cd "$(dirname "$0")"
 # By default, the antt folder of the Rattle checkout that Couplet sits in, at rattle/playground/couplet.
@@ -24,14 +24,14 @@ antt() { # name, command...
 	(cd "$out/$name" && ANTT_CACHE_DIR="$out/$name/cache" "$ANTT/target/release/antt" "$@")
 }
 
-refused() { # name, theorem, sed script: AnTT has to turn this broken circuit down at that theorem
+refused() { # name, file, theorem, sed script: AnTT has to turn this broken circuit down at that theorem
 	project "$1"
-	sed -i "$3" "$out/$1/src/Lib.antt"
-	if cmp -s src/Lib.antt "$out/$1/src/Lib.antt"; then echo "$1: the edit changed nothing" >&2; exit 1; fi
+	sed -i "$4" "$out/$1/src/$2"
+	if cmp -s "src/$2" "$out/$1/src/$2"; then echo "$1: the edit changed nothing" >&2; exit 1; fi
 	local status=0
 	antt "$1" check src >"$out/$1.log" 2>&1 || status=$?
-	if [ $status -ne 1 ] || ! grep -q "in \`$2\`" "$out/$1.log"; then
-		echo "$1: expected a refusal of $2, see $out/$1.log" >&2; exit 1
+	if [ $status -ne 1 ] || ! grep -q "src/$2:.*in \`$3\`" "$out/$1.log"; then
+		echo "$1: expected a refusal of $3, see $out/$1.log" >&2; exit 1
 	fi
 	echo "refused: $1"
 }
@@ -41,22 +41,30 @@ antt proofs check src >"$out/proofs.log" 2>&1 || { cat "$out/proofs.log" >&2; ex
 echo "proofs accepted"
 
 # A second look at the finished terms, by both of AnTT's kernels, with no elaborator and no axioms.
-"$ANTT/target/release/antt-core" --kernel both --allow-native-ext nat --show mips.alu_right --show mips.one_answer \
-	--show mips.right_iff_same --show mips.verilog_answer_breaks_it "$out/proofs/cache" >"$out/core.log" 2>&1 ||
-	{ tail -5 "$out/core.log" >&2; exit 1; }
-[ "$(tail -1 "$out/core.log")" = passed ] && [ "$(grep -c 'axioms: none$' "$out/core.log")" -eq 4 ] ||
-	{ echo "antt-core did not pass all four theorems, see $out/core.log" >&2; exit 1; }
+theorems=(alu_right one_answer right_iff_same verilog_answer_breaks_it Instruction.step_right Instruction.wire_right
+	Instruction.one_outcome Instruction.right_iff_same Instruction.stays_fine Instruction.never_11)
+show=()
+for theorem in "${theorems[@]}"; do show+=(--show "mips.$theorem"); done
+"$ANTT/target/release/antt-core" --kernel both --allow-native-ext nat "${show[@]}" "$out/proofs/cache" >"$out/core.log" 2>&1 || { tail -5 "$out/core.log" >&2; exit 1; }
+[ "$(tail -1 "$out/core.log")" = passed ] && [ "$(grep -c 'axioms: none$' "$out/core.log")" -eq ${#theorems[@]} ] ||
+	{ echo "antt-core did not pass all ${#theorems[@]} theorems, see $out/core.log" >&2; exit 1; }
 echo "proofs accepted again by both kernels, axioms: none"
 
-refused add_rule_for_subtract computes_right 's/(op_is 2) (both signs_differ/(op_is 2) (both (flip signs_differ)/'
-refused subtract_backwards computes_right 's/= minus A B in/= minus B A in/'
-refused greater_flipped computes_right 's/yes_no (above A B)/yes_no (above B A)/'
-refused zero_never_on zero_right 's/zero = both (op_is 4) (same A B)/zero = both (op_is 4) (op_is 5)/'
-refused magnitude_keeps_sign alu_right 's/(minus (number 0) result) result/result result/'
+refused add_rule_for_subtract Lib.antt computes_right 's/(op_is 2) (both signs_differ/(op_is 2) (both (flip signs_differ)/'
+refused subtract_backwards Lib.antt computes_right 's/= minus A B in/= minus B A in/'
+refused greater_flipped Lib.antt computes_right 's/yes_no (above A B)/yes_no (above B A)/'
+refused zero_never_on Lib.antt zero_right 's/zero = both (op_is 4) (same A B)/zero = both (op_is 4) (op_is 5)/'
+refused magnitude_keeps_sign Lib.antt alu_right 's/(minus (number 0) result) result/result result/'
+refused offset_never_negative Instruction.antt place_right 's/(minus D (number 16)) D in/D D in/'
+refused load_into_d Instruction.antt registers_right 's/reg_to = pick (op_is 3) T D/reg_to = D/'
+refused load_also_stores Instruction.antt memory_right 's/mem_write = op_is 0/mem_write = either (op_is 0) (op_is 3)/'
+refused branch_without_looking Instruction.antt wire_right 's/taken : Bit = both (op_is 4) (same A B)/taken : Bit = op_is 4/'
+refused slots_never_wrap Instruction.antt not_taken_right 's/last_six (plus PC (number 1))/plus PC (number 1)/'
 
-antt proofs nf --whole src/Lib.antt alu 2>"$out/circuit.log" | python3 -I print.py >"$out/REFERENCE.sv"
-if cmp "$out/REFERENCE.sv" REFERENCE.sv; then
-	echo "REFERENCE.sv is the proven circuit"
-else
-	echo "REFERENCE.sv isn't the proven circuit. The new one is $out/REFERENCE.sv" >&2; exit 1
-fi
+printed() { # file, circuit, module: what AnTT says the circuit is, written as Verilog, has to be the committed file
+	antt proofs nf --whole "src/$1" "$2" 2>"$out/$3.log" | python3 -I print.py "$3" >"$out/$3.sv"
+	cmp "$out/$3.sv" "$3.sv" || { echo "$3.sv isn't the proven circuit. The new one is $out/$3.sv" >&2; exit 1; }
+	echo "$3.sv is the proven circuit"
+}
+printed Lib.antt alu REFERENCE
+printed Instruction.antt step STEP
