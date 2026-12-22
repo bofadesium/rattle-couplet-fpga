@@ -130,7 +130,7 @@ bytes and a bound. It never asks for the longest match. `match16`, `match32`, `m
 
 ## Contracts an AI wrote
 
-Three runs, 20 small functions each, contracts written by Claude Sonnet 5.5 as a fresh agent with no tools
+Four runs, 20 small functions each, contracts written by Claude Sonnet 5.5 as a fresh agent with no tools
 and no word of Couplet ([experiments/ai_contracts](experiments/ai_contracts/README.md)):
 
 | Run | The writer saw | ONE-LINER | COUPLET | DRAFT | Repairs |
@@ -138,13 +138,15 @@ and no word of Couplet ([experiments/ai_contracts](experiments/ai_contracts/READ
 | 1 | each signature and body | 20 | 0 | 0 | 1 |
 | 2 | each signature and a one-line description | 20 | 0 | 0 | 0 |
 | 3 | each signature and a description of properties: 10 pinned to one answer, 10 open | 10 | 10 | 0 | 0 |
+| 4 | the same, with two or more conditions in each description: 10 pinned, 10 open | 10 | 10 | 0 | 0 |
 
 In runs 1 and 2 the writer pinned the result with `≡` to a formula taken from the body or the description.
 A contract like that is tight by design, and the example in Rattle's guide is in the same style:
 `result ≡ specs.larger x y`. Run 3 described properties instead. All 10 pinned contracts came out tight,
 and all 10 open ones came out loose, which is what those descriptions allow. One word apart:
 "the largest even number that is at most `x`" is a ONE-LINER, "any even number that is at most `x`" is
-a COUPLET at x=2, where 2 and 0 both pass. One model, small functions: this says nothing about larger code.
+a COUPLET at x=2, where 2 and 0 both pass. Run 4 asked for two or more things at once and came out the
+same: all 10 pinned tight, all 10 open loose. One model, small functions: this says nothing about larger code.
 
 ## With Claude Code
 
@@ -213,8 +215,13 @@ s = 0
 - [rattle-audit](https://github.com/dhruvildarji/rattle-audit) lists what a reviewer still has to read in a
   proved Rattle program. Its own `rattle-mutate` changes one thing at a time in a function body and asks
   Rattle to prove the result; each passing change is "a trial and no verdict".
-- [Guarantee Lab](https://github.com/trapperl/guarantee-lab) generates other function bodies that keep the
-  written contract (mutation testing), on a Node.js interpreter.
+- [Guarantee Lab](https://github.com/trapperl/guarantee-lab) also finds calls where a Rattle contract allows
+  two answers. Its scanner searches number and bool inputs and results, and reports a pair the contract
+  accepts. It checks a small fragment exactly; elsewhere a search that finds no pair stays unresolved. In one
+  public case, native Rattle proofs confirmed both answers. It also generates other function bodies that keep
+  the written contract.
+- For Verus, [specdet](https://github.com/q5438722/spec-completeness-checking) does the same kind of check. It
+  proves a contract allows one output per input, or gives an input and two outputs that Verus confirms.
 - [rattle-witness](https://github.com/burhankhatri/rattle-witness) checks contracts against concrete
   examples, with no proof checking.
 - [rattle-scan](https://github.com/gsing120/rattle-scan) flags weak-looking contracts from their text
@@ -223,9 +230,10 @@ s = 0
   certificates both ways. Also MutDafny (arXiv 2511.15403) for Dafny specs, and SpecAgent (arXiv
   2610.05132), whose completeness probe checks that a C postcondition fixes the result.
 
-What Couplet adds: for Rattle, it proves uniqueness for every input with AnTT instead of trying samples or
-mutants. When a contract is loose, it shows the exact input and two bodies that Rattle verifies. It also
-keeps a ledger of contracts that are loose on purpose.
+What Couplet adds: for Rattle, AnTT proves uniqueness for every input, including byte slices and structs,
+so a tight contract can get a proof instead of an unresolved search. Like Guarantee Lab and specdet, it shows a
+loose contract's input and two results, and on every check Rattle verifies a body that returns each one. It
+also keeps a ledger of contracts that are loose on purpose.
 
 ## Tests
 
