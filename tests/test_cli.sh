@@ -262,6 +262,30 @@ check "hidden spec change exits 1" test "$?" -eq 1
 check "hidden spec change shows REVISED" grep -q 'REVISED' "$tmp/spec_rev.txt"
 rm -rf "$spec_copy"
 
+# Change only the clause AnTT prints as `…[N bytes]…`. The short text is the same before and after.
+middle_ledger=$tmp/middle.json
+middle_copy=work/middle_copy
+echo '{}' > "$middle_ledger"
+rm -rf "$middle_copy"
+cp -r cases/long_contract "$middle_copy"
+short_text() {  # what AnTT printed for long_fn's ensures in the last check
+  grep -oE 'Lift \{0, 𝓁\} record \{pad1 [^`]*' work/*_middle_copy/couplet-probe.log
+}
+COUPLET_LEDGER="$middle_ledger" ./couplet check --no-witness "$middle_copy" > /dev/null 2>&1
+short_text > "$tmp/middle_before.txt"
+COUPLET_LEDGER="$middle_ledger" ./couplet accept long_fn --reason "test the hidden middle" > /dev/null 2>&1
+check "a long loose contract is accepted" test "$?" -eq 0
+COUPLET_LEDGER="$middle_ledger" ./couplet check --no-witness "$middle_copy" > "$tmp/middle_ok.txt" 2>/dev/null
+check "a long contract shows FREE VERSE" grep -q 'long_fn  *FREE VERSE' "$tmp/middle_ok.txt"
+sed -i 's/ensures pad3 { a ≤ result + b + c + d + 3 }/ensures pad3 { a ≤ result + b + c + d + 9 }/' "$middle_copy/src/lib.rt"
+COUPLET_LEDGER="$middle_ledger" ./couplet check --no-witness "$middle_copy" > "$tmp/middle_rev.txt" 2>/dev/null
+short_text > "$tmp/middle_after.txt"
+check "AnTT cuts the middle out" grep -qE '…\[[0-9]+ bytes\]…' "$tmp/middle_before.txt"
+check "the cut text doesn't show the change" cmp -s "$tmp/middle_before.txt" "$tmp/middle_after.txt"
+check "a change in the cut middle shows REVISED" grep -q 'long_fn  *REVISED' "$tmp/middle_rev.txt"
+check "a change in the cut middle isn't called an outside change" bash -c "! grep 'long_fn  *REVISED' '$tmp/middle_rev.txt' | grep -q 'its own text did not'"
+rm -rf "$middle_copy"
+
 # Real AnTT cut output: n=16 (~37 KB) is not cut in `error: this hole needs`, while n=32 (>65536 B)
 # hits `…[cut: the text would exceed the display's cap]`. Using bool keeps very_long_fn loose past the cut.
 cut_ledger=$tmp/cut.json
