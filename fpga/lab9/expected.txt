@@ -1,0 +1,7 @@
+lab_testbench pass=0 fail=8
+alu cases=32768 result=0 overflow_add=0 overflow_sub=2048 overflow_compare=4096 overflow_unused_ops=2048
+alu greater_than_differs_if_signed=2048
+source lab_entries right=4 wrong=4 flag_errors=0
+source random_entries right=238 wrong=183 flag_errors=0
+circuit lab_entries right=8 wrong=0 flag_errors=0
+circuit random_entries right=421 wrong=0 flag_errors=0
