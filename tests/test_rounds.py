@@ -122,6 +122,20 @@ class Rounds(unittest.TestCase):
         self.assertEqual(c.exit_code(mixed, no_fail=True), 0)
         self.assertEqual(c.exit_code([{"skipped": "time", "functions": []}], no_fail=True), 2)
 
+    def test_exit_code(self):
+        # A gate only sees this number. If a loose contract came back as 0, it would walk right through.
+        expected = {"tight": 0, "accepted": 0, "loose": 1, "changed": 1, "unknown": 2, "impossible": 2}
+        for verdict, number in expected.items():
+            with self.subTest(verdict=verdict):
+                report = {"functions": [{"verdict": verdict}]}
+                self.assertEqual(c.exit_code([report]), number)
+        # Everything it read is tight, but it missed three functions. That isn't a pass.
+        unread = {"functions": [{"verdict": "tight"}], "unread_public": 3}
+        self.assertEqual(c.exit_code([unread]), 2)
+        # --no-fail forgives verdicts. It must not hide a run that broke.
+        broken = {"error": "bad path", "functions": []}
+        self.assertEqual(c.exit_code([broken], no_fail=True), 2)
+
 
 class Strategies(unittest.TestCase):
     def test_level_and_leibniz(self):
