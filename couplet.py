@@ -1378,11 +1378,14 @@ def unique_split(f, shape, req, limit=64):
 def parse_shape(text):
     """Turn AnTT's computed type into ("lift", t) | ("and", [t]) | ("or", a, b) | ("atom", s)."""
     text = text.strip()
-    while text.startswith("(") and matching_close(text, 0, "(", ")") == len(text) - 1:
-        text = text[1:-1].strip()
-    m = re.match(r"Lift \{[^}]*\} \(", text)
-    if m and matching_close(text, m.end() - 1, "(", ")") == len(text) - 1:
-        return ("lift", parse_shape(text[m.end():-1]))
+    try:
+        while text.startswith("(") and matching_close(text, 0, "(", ")") == len(text) - 1:
+            text = text[1:-1].strip()
+        m = re.match(r"Lift \{[^}]*\} \(", text)
+        if m and matching_close(text, m.end() - 1, "(", ")") == len(text) - 1:
+            return ("lift", parse_shape(text[m.end():-1]))
+    except ValueError:
+        return ("atom", text)
     # AnTT prints `A ⊎ B × C` for `A ⊎ (B × C)`: × binds tighter, and ⊎ groups to the right.
     ors = split_top(text, " ⊎ ")
     if len(ors) > 1:
@@ -2005,15 +2008,18 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 return failed, "build"
             if ok:
                 return failed, None
-            total = re.search(r"found (\d+) errors?", output)
-            if not errors or not total or int(total.group(1)) < len(errors):
+            totals = [int(n) for n in re.findall(r"found (\d+) errors?", output)]
+            expected = sum(totals)
+            if not errors or not totals or expected < len(errors):
                 return failed, "build"
             for _, line, block in errors:
                 key = lemmas.key_at(line)
                 if key is None:  # An import or another error outside the lemmas.
                     return failed, "build"
-                failed.setdefault(key, []).append(block)
-            if int(total.group(1)) == len(errors):
+                seen = failed.setdefault(key, [])
+                if block not in seen:
+                    seen.append(block)
+            if expected == len(errors):
                 return failed, None
             # AnTT caps the error list. Retry every unanswered lemma, in case errors came out of order.
             lemmas = lemmas.without(failed)
