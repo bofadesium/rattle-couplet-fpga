@@ -78,6 +78,53 @@ check "DRAFT exits 2" status_is 2 cases/draft
 check "bad path exits 2 even with --no-fail" status_is 2 --no-fail nosuch/crate
 check "--no-fail keeps the report and exits 0" status_is 0 --no-fail cases/draft
 
+./couplet check --private --no-witness --json cases/slices > "$tmp/private.json" 2>/dev/null
+check "--private checks take and replicate beside public functions" python3 -c "
+import json
+crate, = json.load(open('$tmp/private.json'))['crates']
+assert crate['final_build'] == 'passed'
+fn, = [f for f in crate['functions'] if f['function'] == 'zeros']
+assert fn['verdict'] == 'loose'
+assert fn['counterexample'] == {'inputs': {'bytes': [0]}, 'r': 0, 's': 1}"
+
+ci_status() {
+  local expected=$1
+  (cd "$tmp" && "$OLDPWD/examples/ci.sh" "$2") > "$tmp/summary"
+  [ "$?" -eq "$expected" ] || return 1
+  python3 -c "
+import json
+d = json.load(open('$tmp/couplet.json'))
+assert d['exit_code'] == $expected
+if $expected == 1:
+    assert 'bigger_weak::bigger loose' in open('$tmp/summary').read()
+if $expected == 2:
+    assert d['error'] and d['crates'] == []"
+}
+check "CI passes a tight contract" ci_status 0 examples/bigger_fixed
+check "CI keeps the report on a loose contract" ci_status 1 examples/bigger_weak
+check "CI reports a bad path in JSON" ci_status 2 nosuch/crate
+
+proposal() {
+  ./couplet strengthen "$crate" bigger --json --ensures "$1" > "$tmp/proposal.json"
+  [ "$?" -eq "$2" ] || return 1
+  python3 -c "
+import json
+d = json.load(open('$tmp/proposal.json'))
+crate, = d['crates']
+assert d['exit_code'] == $2 and crate['final_build'] == 'passed'
+assert crate['functions'][0]['verdict'] == 'loose'
+p = crate['proposal']
+assert p['case'] == '$3' and p['uniqueness'] == '$4'
+assert p.get('survivor') == $5"
+}
+check "an extra clause pins down the maximum" proposal '(result ≡ x) ⊎ (result ≡ y)' 0 excluded proved 0
+check "a repeated clause leaves both answers" proposal 'x ≤ result' 1 remains refuted 1
+check "ruling out one answer alone does not prove uniqueness" proposal 'result ≢ 1' 2 excluded unknown 0
+check "a contradiction cannot pass" proposal 'result < 0' 2 excluded proved None
+check "a clause cannot add a declaration" one_line "one plain AnTT" strengthen "$crate" bigger --ensures $'result ≡ x\nextra'
+check "a maximal prefix pins down a private helper" ./couplet strengthen --private cases/slices zeros \
+  --ensures '(n : ℕ) → n ≤ length bytes.now → take n bytes.now ≡ replicate n 0 → n ≤ result'
+
 rm -rf "$tmp"
 echo "$failures failed"
 exit $((failures > 0))

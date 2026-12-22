@@ -59,6 +59,16 @@ class Rounds(unittest.TestCase):
         self.assertEqual(entry["reason"], "build")
         self.assertNotIn("strategy", entry)
 
+    def test_failed_proposal_build_cannot_rule_out_a_pair(self):
+        fn, = c.read_functions("pub fn pick(x: u8) -> u8 ensures { x ≤ result } { x }")
+        entry = {"verdict": "loose", "counterexample": {"inputs": {"x": 0}, "r": 0, "s": 1}}
+        trial = lambda *_: ({}, None)
+        final = lambda *_: (False, "build failed", [], [])
+        answer = c.check_proposal("pick", fn, "result ≡ x", entry, "Unit", "Lift", trial, final)
+        self.assertEqual(answer["case"], "unknown")
+        self.assertEqual(answer["uniqueness"], "unknown")
+        self.assertNotIn("survivor", answer)
+
     def test_parser(self):
         source = """/* /* nested */ pub fn hidden() {} */
         pub fn first() -> u8 ensures { true } { let s = "//{"; let c = '}'; 0 }
@@ -66,6 +76,15 @@ class Rounds(unittest.TestCase):
         first, last = c.read_functions(source)
         self.assertEqual(source[first.body_open], "{")
         self.assertIn("(u8, u8)", last.skip)
+
+    def test_private_functions_and_methods_are_opt_in(self):
+        source = """pub fn outer() { fn nested() {} }
+        fn helper() {}
+        pub(crate) fn local() {}
+        impl T { fn inner(self) {} pub fn visible(self) {} }"""
+        self.assertEqual([f.name for f in c.read_functions(source)], ["outer", "T::visible"])
+        self.assertEqual([f.name for f in c.read_functions(source, private=True)],
+                         ["outer", "helper", "local", "T::inner", "T::visible"])
 
     def test_batch(self):
         mixed = [{"functions": [{"verdict": "unknown"}, {"verdict": "loose"}]}]
@@ -128,6 +147,17 @@ body = "over the limit"
 
 
 class Slices(unittest.TestCase):
+    def test_witness_retries_only_this_functions_return_goals(self):
+        fn, = c.read_functions("fn run(x: &[u8]) -> usize { 0 }", private=True)
+        output = """from Rattle.demo.crate.needs use run-returns-clause-equal-goal
+        from Rattle.demo.crate.needs use other-returns-goal
+        from Rattle.demo.crate.needs use run-loop-preserved-goal"""
+        proof = c.witness_proof(output, "demo", fn)
+        self.assertIn("unfolding replicate", proof)
+        self.assertIn("run-returns-clause-equal known = grind_qf", proof)
+        self.assertNotIn("other", proof)
+        self.assertNotIn("loop", proof)
+
     def test_byte_inputs(self):
         fn, = c.read_functions("pub fn size(x: & [ u8 ]) -> usize ensures { true } { 0 }")
         self.assertIsNone(fn.skip)
@@ -143,3 +173,11 @@ class Slices(unittest.TestCase):
         samples = c.candidate_inputs(fn)
         self.assertIn({"s": [0] * 32, "a": 0, "b": 0}, samples)
         self.assertLessEqual(len(samples), 27)
+
+    def test_stop_before_most(self):
+        fn, = c.read_functions("pub fn count(s: &[u8], a: usize, b: usize, most: usize) -> usize {}")
+        samples = c.searched_counterexamples(fn)
+        self.assertLessEqual(len(samples), 27)
+        first = next(c for c in samples if len(c["inputs"]["s"]) >= c["inputs"]["most"] + 32)
+        self.assertEqual(first["inputs"], {"s": [0] * 96, "a": 0, "b": 0, "most": 64})
+        self.assertLess(max(first["r"], first["s"]), first["inputs"]["most"])
