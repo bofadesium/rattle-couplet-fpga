@@ -111,6 +111,9 @@ the answer that must stay fixed:
 ./couplet accept match_about --reason "past most, any valid match works" --keep 'min result most'
 ```
 
+This `match_about` is zlib's with the promise [PR 1060](experiments/pr1060/README.md) adds. Without that promise
+Couplet refuses, because the part isn't fixed: at `most = 64`, both 0 and 64 pass.
+
 Couplet checks the crate again and accepts only if AnTT proves that any two allowed answers give the
 same value for that part, and confirms one allowed input and two in-range results where the part
 differs. Constants and expressions like `0` or `result - result` are refused. Common names (`min`, `+`,
@@ -155,8 +158,8 @@ The report is sorted worst first, in that order.
 ## What it found
 
 In the [milestone 6 run](reports/MILESTONE6.md), Couplet could read 26 of 339 public
-functions in Rattle's tests and examples. 23 were ONE-LINER, including 10 in zlib.
-Two were loose and one was DRAFT.
+functions in Rattle's tests and examples. Checked again on 2026-12-22, 22 of those are ONE-LINER,
+including 10 in zlib. Two are loose and two are DRAFT.
 `tests/programs/by_hand/clauses::small` promises only `result < 5` to demo ghost parameters.
 The other loose contract was zlib's [`equal_bytes`](https://github.com/anthropics/rattle/issues/1505).
 At `a = 0`, `b = 256`, both 0 and 1 pass.
@@ -261,7 +264,7 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 39 of 350 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 39 of 352 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
@@ -271,7 +274,7 @@ The scan counts signatures. Run `couplet check` for verdicts.
 | Unsupported parameter | 33 |
 | Generic over a type | 29 |
 | `&self` or `&mut self` | 13 |
-| `async` or `unsafe` function | 11 |
+| `async`, `unsafe` or `asm` function | 13 |
 | A `spec`, memory or IO clause beside `ensures` | 2 |
 
 - zlib's `tables::distance_symbol` is DRAFT: its contract uses a table lookup that no strategy or attempt
