@@ -43,8 +43,8 @@ Each function has a `function` path, a plain `verdict` and a display `name`, eve
 | verdict | name | Details |
 | --- | --- | --- |
 | `tight` | ONE-LINER | `strategy` names the uniqueness proof. |
-| `loose` | COUPLET | `strategy` and `counterexample` show how two results pass. |
-| `accepted` | FREE VERSE | Same as loose, plus the reason in `why`. |
+| `loose` | COUPLET | `strategy` and `counterexample` show how two results pass. `keep_error` appears if a ledger `keep` failed. |
+| `accepted` | FREE VERSE | Same as loose, plus the reason in `why`, and `keep` if accepted with `--keep`. |
 | `changed` | REVISED | Same as loose, plus the change in `why`. |
 | `unknown` | DRAFT | `why` explains the `reason` code below. |
 | `impossible` | WRITER'S BLOCK | `strategy` and `why`, with an input in `example` unless no input is allowed. |

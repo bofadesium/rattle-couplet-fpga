@@ -33,3 +33,5 @@ cases/slices less_than_two loose
 cases/slices marker_size loose
 cases/slices exact_size tight
 cases/slices long_prefix unknown
+cases/keep_match match_about loose
+cases/keep_match_old match_about loose

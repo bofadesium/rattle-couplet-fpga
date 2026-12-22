@@ -6,7 +6,7 @@ contract for the same input? It never edits the crate: it works on a copy under 
 
     couplet check <crate>...                 verdicts for each crate (a folder under rattle/)
     couplet strengthen <crate> <fn> --ensures EXPR    try one more clause against a loose case
-    couplet accept <fn> --reason "..."       mark a loose function (a COUPLET) as loose on purpose
+    couplet accept <fn> --reason "..." [--keep EXPR]  mark a loose function (a COUPLET) as loose on purpose
 """
 
 import argparse
@@ -283,6 +283,7 @@ def read_one(text, m, owner=None):
         ret = owner
     fn = Function(name, params, ret, attrs, "ensures" in clauses, "requires" in clauses, body_open)
     fn.private = visibility != "pub"
+    fn.clauses_text = text[signature_end:body_open] if signature_end is not None and body_open is not None else ""
     fn.levels = len(generics) if generic and levels_only else 0
     fn.logic_level, fn.level_generic = "𝓁", generic and levels_only
     logic = re.search(r"\blogic\s+([A-Za-z_][A-Za-z0-9_]*)", signature)
@@ -631,7 +632,7 @@ def uses_bool(f):
     return has_bool(f.ret) or any(has_bool(t) for _, t in f.params)
 
 
-def unique_head(f, suffix, req, extra=False):
+def unique_head(f, suffix, req, extra=False, goal=None):
     """The uniqueness lemma's statement. Returns it, the facts to pass a tactic, and the goal's parts."""
     _, args, binds, facts = inputs(f)
     rt = Ty(f.ret)
@@ -643,10 +644,10 @@ def unique_head(f, suffix, req, extra=False):
         hyps += [("pr", f"couplet-extra {args} res_r"), ("ps", f"couplet-extra {args} res_s")]
     names = [n for n, _ in hyps]
     used = [n for n in names if not (n == "hq" and req.startswith("Unit"))]   # omega refuses a Unit
-    parts = rt.same("res_r", "res_s")
-    goal = " × ".join(f"({g})" for g, _ in parts) if len(parts) > 1 else parts[0][0]
+    parts = [(goal, None)] if goal is not None else rt.same("res_r", "res_s")
+    goal_text = " × ".join(f"({g})" for g, _ in parts) if len(parts) > 1 else parts[0][0]
     head = (f"pub couplet-{suffix}-{f.cname} {{𝓁}} : {ctx(f)} {binds}(res_r res_s : {rt.antt}) → "
-            f"{' → '.join(h for _, h in hyps)} → {goal}\n"
+            f"{' → '.join(h for _, h in hyps)} → {goal_text}\n"
             f"couplet-{suffix}-{f.cname} ct cc {args} res_r res_s {' '.join(names)} = ")
     return head, used, parts
 
@@ -961,10 +962,254 @@ def check_proposal(target, f, clause, entry, req, ens, run_all, run):
     return result
 
 
+# ---------------------------------------------------------------- kept part of a loose contract
+
+EXPR_CHARS = r"\w .(),:+*\-"
+PROP_CHARS = "≡≢≤<≥>×⊎→"
+KEEP_TYPES = ("ℕ", "Bool", "List ℕ")
+
+
+def balanced_parens(text):
+    depth = 0
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def keep_text_error(text):
+    if not isinstance(text, str):
+        return "kept part must be text"
+    if "\n" in text or "\r" in text:
+        return "kept part must fit on one line"
+    text = text.strip()
+    if not text:
+        return "kept part is empty"
+    if bad := BANNED.search(text):
+        return f"kept part uses {bad[0]}"
+    if "--" in text:
+        return "kept part contains --"
+    if bad := re.search(f"[^{EXPR_CHARS}]", text):
+        if bad[0] in PROP_CHARS:
+            return f"kept part must be a value, not a claim (found {bad[0]})"
+        return f"kept part uses disallowed character {bad[0]!r}"
+    if not balanced_parens(text):
+        return "kept part has unbalanced brackets"
+    if not re.search(r"(?<![\w-])result(?![\w-])", text):
+        return "kept part must use result"
+    return None
+
+
+def keep_param_error(f, text):
+    words = {"min"} | ({"length", "take", "drop", "replicate"} if has_slice(f) else set())
+    for p, _ in f.params:
+        if p == "result":
+            return "parameter result clashes with the return value"
+        if p in words and re.search(rf"(?<![\w.-]){re.escape(p)}(?![\w-])", text):
+            return f"parameter {p} has the same name as an imported word"
+    return None
+
+
+def keep_imports(f, text=None, kept_type=None, with_hints=False, include_list=False):
+    imports = ["from Prim.Native.Nat use min, ◌+◌, ◌-◌, ◌*◌"]
+    if has_slice(f):
+        imports.append("from native.List use length, take, drop" + (", get_or-take" if with_hints else ""))
+    elif include_list:
+        imports.append("from RattleGenerated.Prelude use List")
+    if text is not None and kept_type is not None:
+        args = " ".join(p for p, _ in f.params)
+        binds = "".join(f"({p} : {Ty(t).antt}) " for p, t in f.params)
+        lhs = f"couplet-kept {args} result" if args else "couplet-kept result"
+        imports += [f"abbrev couplet-kept : {binds}(result : {Ty(f.ret).antt}) → {kept_type}",
+                    f"{lhs} = {text}"]
+    return imports
+
+
+def take_hints(ens, f=None):
+    """For each `take res_r (X)` in AnTT's ensures text, make get_or-take hints.
+    If AnTT shortened the probe output with `…`, fall back to `take result (X)` in f's clauses."""
+    def collect(text, var, rename=None):
+        found = []
+        pat = (re.compile(r"(?<![\w.-])(" + "|".join(re.escape(p) for p in rename) + r")(?![\w-])")
+               if rename else None)
+        for m in re.finditer(rf"\btake {var} \(", text):
+            try:
+                close = matching_close(text, m.end() - 1, "(", ")")
+            except ValueError:
+                continue
+            expr = text[m.end():close]
+            if "…" in expr or "\n" in expr or "\r" in expr or "--" in expr or BANNED.search(expr):
+                continue
+            if pat:
+                expr = pat.sub(lambda hit: "in_" + hit[1], expr)
+            for a, b in (("res_s", "res_r"), ("res_r", "res_s")):
+                hint = f"get_or-take {a} ({expr}) {b} 0"
+                if hint not in found:
+                    found.append(hint)
+        return found
+
+    hints = collect(ens, "res_r")
+    if "…" in ens and f is not None and getattr(f, "clauses_text", ""):
+        names = [p for p, _ in f.params]
+        for hint in collect(f.clauses_text, "result", names):
+            if hint not in hints:
+                hints.append(hint)
+    return hints
+
+
+def varies_samples(f, req, limit=27):
+    """Sample inputs with pairs of in-range results (not required to meet ensures)."""
+    samples = candidate_inputs(f, limit=limit, req=req)
+    if ("most", "usize") in f.params:
+        base = samples[0] if samples else {p: 0 for p, _ in f.params}
+        large = dict(base, most=64)
+        for p, t in f.params:
+            if t == SLICE:
+                large[p] = [0] * (large["most"] + 32)
+        samples = [large] + [c for c in samples if c != large]
+    rt = Ty(f.ret)
+    bound = 2 ** 32 if f.ret == "usize" else rt.bound
+    per_input = []
+    for at in samples:
+        if f.ret == "bool":
+            pairs = [("false", "true")]
+        elif f.ret == SLICE:
+            pairs = [([], [0])]
+        elif rt.bound:
+            values = [0, 1]
+            for v in at.values():
+                if type(v) is int and 0 <= v < bound and v not in values:
+                    values.append(v)
+            pairs = [(0, v) for v in values[1:]]
+        elif rt.fields:
+            results = rt.samples()
+            pairs = [(r, s) for i, r in enumerate(results) for s in results[i + 1:]]
+        else:
+            pairs = []
+        if pairs:
+            per_input.append((at, pairs))
+    found = []
+    half = (limit + 1) // 2
+    for at, pairs in per_input[:half]:
+        found.append((at, pairs[0][0], pairs[0][1]))
+    for round_i in range(1, max((len(p) for _, p in per_input), default=0)):
+        for at, pairs in per_input:
+            if round_i < len(pairs) and len(found) < limit:
+                found.append((at, pairs[round_i][0], pairs[round_i][1]))
+    for at, pairs in per_input[half:]:
+        if len(found) < limit:
+            found.append((at, pairs[0][0], pairs[0][1]))
+    return found
+
+
+def varies_lemma(f, at, r, s, req_text, kept_type, tag):
+    """AnTT checks that this input meets requires, both results fit in range, and couplet-kept differs."""
+    args = literal_args(f, at)
+    rt = Ty(f.ret)
+    kr = f"couplet-kept {args} ({rt.literal(r)})" if args else f"couplet-kept ({rt.literal(r)})"
+    ks = f"couplet-kept {args} ({rt.literal(s)})" if args else f"couplet-kept ({rt.literal(s)})"
+    diff = "λ e. absurd (omega e)" if kept_type == "ℕ" else "λ e. grind (e)"
+    parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(at[p])]
+    parts += [(fact, "omega") for v in (r, s) for fact in rt.real_ranges(v)]
+    parts += [(f"{req_name(f)} ct cc {args}" if args else f"{req_name(f)} ct cc", proof_of(req_text)),
+              (f"(◌≡◌ {{A = {kept_type}}} ({kr}) ({ks})) → ⊥", diff)]
+    unfold = "unfolding replicate\n" if has_slice(f) else ""
+    return (f"pub couplet-varies{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
+            f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
+            f"{unfold}"
+            f"couplet-varies{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
+
+
+def first_antt_error(failed, log_path):
+    for blocks in failed.values():
+        if blocks:
+            return " ".join(blocks[0].splitlines()[0].split())[:160]
+    if log_path.exists():
+        for line in log_path.read_text().splitlines():
+            if line.startswith("error"):
+                return " ".join(line.split())[:160]
+    return "AnTT rejected it"
+
+
+def check_keep(target, f, text, req, ens, run_all, run, copy):
+    if err := keep_text_error(text):
+        return {"ok": False, "why": err}
+    text = text.strip()
+    if err := keep_param_error(f, text):
+        return {"ok": False, "why": err}
+    args = " ".join(p for p, _ in f.params)
+    binds = "".join(f"({p} : {Ty(t).antt}) " for p, t in f.params)
+    type_label = f"keep-type-{f.cname}"
+    type_trial = Lemmas(target, [f], keep_imports(f, include_list=True))
+    for i, ty in enumerate(KEEP_TYPES):
+        lhs = f"couplet-kept-{i} {args} result" if args else f"couplet-kept-{i} result"
+        type_trial.add(("keep-type", f.name, i),
+                       f"abbrev couplet-kept-{i} : {binds}(result : {Ty(f.ret).antt}) → {ty}\n{lhs} = {text}")
+    failed, broken = run_all(type_trial, type_label)
+    if broken == "timeout":
+        return {"ok": False, "why": "over the 10 minute limit for one crate"}
+    kept_type = None if broken else next((ty for i, ty in enumerate(KEEP_TYPES)
+                                          if ("keep-type", f.name, i) not in failed), None)
+    if kept_type is None:
+        return {"ok": False, "why": "kept part doesn't type-check: " + first_antt_error(failed, copy / f"couplet-{type_label}.log")}
+
+    hints = take_hints(ens, f)
+    _, in_args, _, _ = inputs(f)
+    kept_call = lambda r: f"couplet-kept {in_args} {r}" if in_args else f"couplet-kept {r}"
+    kept_goal = f"{kept_call('res_r')} ≡ {kept_call('res_s')}"
+    kept_defs = []
+    head, names, _ = unique_head(f, "kept-omega", req, goal=kept_goal)
+    kept_defs.append((("kept-omega", f.name), "omega", head + f"omega ({', '.join(names)})"))
+    head, names, _ = unique_head(f, "kept-grind", req, goal=kept_goal)
+    kept_defs.append((("kept-grind", f.name), "grind", head + f"grind ({', '.join(names)})"))
+    if hints:
+        head, names, _ = unique_head(f, "kept-hints", req, goal=kept_goal)
+        kept_defs.append((("kept-hints", f.name), "grind with get_or-take", head + f"grind ({', '.join(names + hints)})"))
+
+    samples = varies_samples(f, req)
+    trial_label = f"keep-{f.cname}"
+    trial = Lemmas(target, [f], keep_imports(f, text, kept_type, with_hints=bool(hints)))
+    for key, _, lemma in kept_defs:
+        trial.add(key, lemma)
+    for k, (at, r, s) in enumerate(samples):
+        trial.add(("varies", f.name, k), varies_lemma(f, at, r, s, req, kept_type, k))
+    failed, broken = run_all(trial, trial_label)
+    if broken == "timeout":
+        return {"ok": False, "why": "over the 10 minute limit for one crate"}
+    if broken:
+        return {"ok": False, "why": "couldn't check the kept part: " + first_antt_error(failed, copy / f"couplet-{trial_label}.log")}
+
+    won_kept = next(((key, strat, lemma) for key, strat, lemma in kept_defs if key not in failed), None)
+    if won_kept is None:
+        last_key = kept_defs[-1][0]
+        detail = first_antt_error({last_key: failed.get(last_key, [])}, copy / f"couplet-{trial_label}.log")
+        note = f", {len(hints)} hints" if hints else ", no hints"
+        return {"ok": False, "why": f"couldn't prove the kept part stays fixed ({kept_defs[-1][1]}{note}: {detail})"}
+    won_varies = next((k for k in range(len(samples)) if ("varies", f.name, k) not in failed), None)
+    if won_varies is None:
+        return {"ok": False, "why": "couldn't confirm the kept part depends on the result"}
+
+    final_imports = keep_imports(f, text, kept_type, with_hints=(won_kept[0][0] == "kept-hints"))
+    final_keep = Lemmas(target, [f], final_imports)
+    final_keep.add(won_kept[0], won_kept[2])
+    at, r, s = samples[won_varies]
+    final_keep.add(("varies", f.name, won_varies), varies_lemma(f, at, r, s, req, kept_type, won_varies))
+    ok, output, _, _ = run(final_keep, f"keep-final-{f.cname}")
+    if not ok:
+        why = ("over the 10 minute limit for one crate" if output.startswith("TIMEOUT")
+               else "the final build for the kept part failed")
+        return {"ok": False, "why": why}
+    return {"ok": True, "keep": text, "type": kept_type, "strategy": won_kept[1]}
+
+
 # ---------------------------------------------------------------- one crate
 
 def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
-                only=None, clause=None):
+                only=None, clause=None, ledger=None):
     crate_dir = (ROOT / crate_dir).resolve() if not Path(crate_dir).is_absolute() else Path(crate_dir)
     target, root = crate_target(crate_dir), root_file(crate_dir)
     if root is None:
@@ -1272,6 +1517,19 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             f, = checked
             req, ens, _ = shapes[f.name]
             report["proposal"] = check_proposal(target, f, clause, results[f.name], req, ens, run_all, run)
+        if ledger is not None:
+            keep_checks = {}
+            for f in checked:
+                entry = results[f.name]
+                if entry["verdict"] != "loose":
+                    continue
+                item = ledger.get(f"{report['crate']}:{f.name}")
+                if item and item.get("hash") == entry["hash"] and "keep" in item:
+                    req, ens, _ = shapes[f.name]
+                    keep_checks[f"{report['crate']}:{f.name}"] = check_keep(
+                        target, f, item["keep"], req, ens, run_all, run, copy)
+            if keep_checks:
+                report["_keep_checks"] = keep_checks
 
     report["functions"] = [results[f.name] for f in functions]
     return report
@@ -1428,21 +1686,33 @@ def load_ledger():
     return json.loads(LEDGER.read_text()) if LEDGER.exists() else {}
 
 
-def apply_ledger(report):
-    ledger = load_ledger()
+def apply_ledger(report, ledger=None):
+    ledger = load_ledger() if ledger is None else ledger
+    keep_checks = report.pop("_keep_checks", {})
     for entry in report["functions"]:
         key = f"{report['crate']}:{entry['function']}"
         if key in ledger and entry.get("verdict") == "loose":
-            if ledger[key]["hash"] == entry["hash"]:
-                entry["verdict"] = "accepted"
-                entry["why"] = ledger[key]["reason"]
-            else:
+            item = ledger[key]
+            if item["hash"] != entry["hash"]:
                 entry["verdict"] = "changed"
-                entry["why"] = (f"the contract changed since it was accepted ({ledger[key]['reason']}); "
+                entry["why"] = (f"the contract changed since it was accepted ({item['reason']}); "
                                 f"run `couplet accept {entry['function']} --reason ...` again if it is still meant to be loose")
+            elif "keep" in item:
+                checked = keep_checks.get(key)
+                if checked and checked["ok"]:
+                    entry["verdict"] = "accepted"
+                    entry["why"] = item["reason"]
+                    entry["keep"] = checked["keep"]
+                else:
+                    why = "kept part must be text" if not isinstance(item["keep"], str) else (
+                        checked["why"] if checked else "kept part was not checked")
+                    entry["keep_error"] = why
+            else:
+                entry["verdict"] = "accepted"
+                entry["why"] = item["reason"]
 
 
-def accept(fn, reason):
+def accept(fn, reason, keep=None):
     if not LAST_RUN.exists():
         raise CoupletError("run `couplet check` first")
     last = json.loads(LAST_RUN.read_text())
@@ -1459,12 +1729,39 @@ def accept(fn, reason):
     crate, entry = matches[0]
     if entry.get("verdict") not in ("loose", "changed", "accepted"):
         raise CoupletError(f"{fn} is {entry.get('verdict')}, not loose, so there is nothing to accept")
+    keep_text = None
+    if keep is not None:
+        if err := keep_text_error(keep):
+            raise CoupletError(f"couplet: {err}")
+        require_bazel()
+        keep_text = keep.strip()
+        report = check_crate(find_crate(crate), witness=False, log=lambda _: None, private=True, only=name,
+                             ledger={f"{crate}:{name}": {"hash": entry["hash"], "keep": keep_text}})
+        if report.get("error") or not report["functions"]:
+            why = report.get("error") or f"couldn't check {crate}:{name}"
+            raise CoupletError(f"couplet: {why}")
+        fresh = report["functions"][0]
+        if fresh.get("hash") and fresh["hash"] != entry["hash"]:
+            raise CoupletError(f"couplet: {crate}:{name} changed since the last check; run `couplet check` first")
+        if fresh.get("verdict") != "loose":
+            why = fresh.get("why")
+            raise CoupletError(f"couplet: {crate}:{name} is {fresh.get('verdict')}, not loose"
+                               + (f" ({why})" if why else ""))
+        checked = report.pop("_keep_checks", {}).get(f"{crate}:{name}")
+        if not checked or not checked["ok"]:
+            raise CoupletError(f"couplet: {checked['why'] if checked else 'kept part was not checked'}")
+        entry = fresh
+        keep_text = checked["keep"]
     ledger = load_ledger()
-    ledger[f"{crate}:{name}"] = {"hash": entry["hash"], "contract": entry["contract"],
-                                 "counterexample": entry.get("counterexample"), "reason": reason,
-                                 "accepted": time.strftime("%Y-%m-%d %H:%M")}
+    item = {"hash": entry["hash"], "contract": entry["contract"],
+            "counterexample": entry.get("counterexample"), "reason": reason,
+            "accepted": time.strftime("%Y-%m-%d %H:%M")}
+    if keep_text is not None:
+        item["keep"] = keep_text
+    ledger[f"{crate}:{name}"] = item
     LEDGER.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
-    print(f"accepted {crate}:{name}: {reason}")
+    suffix = f" (keeps {keep_text})" if keep_text is not None else ""
+    print(f"accepted {crate}:{name}: {reason}{suffix}")
 
 
 # ---------------------------------------------------------------- output
@@ -1540,8 +1837,12 @@ def detail_of(e):
             accepted = [v for v, ok in e["witness"].items() if ok == "accepted"]
             text += f"; Rattle verified bodies returning {' and '.join(accepted)}" if len(accepted) == 2 \
                 else "; witness bodies: " + ", ".join(f"{v} {ok}" for v, ok in e["witness"].items())
-        if e["verdict"] in ("accepted", "changed"):
+        if e["verdict"] == "accepted" and "keep" in e:
+            text += f" (keeps {e['keep']}; {e['why']})"
+        elif e["verdict"] in ("accepted", "changed"):
             text += f" ({e['why']})"
+        elif e["verdict"] == "loose" and "keep_error" in e:
+            text += f" (kept part wasn't proved: {e['keep_error']})"
         return text
     if "example" in e:
         ins = " ".join(f"{k}={show_value(v)}" for k, v in e["example"].items())
@@ -1603,7 +1904,7 @@ def print_json(reports, code, **extra):
 
 def strengthen(args):
     clause = args.ensures.strip()
-    if not clause or not re.fullmatch(r"[\w .(),:+*≡≢≤<≥>×⊎→\-]+", clause) or "--" in clause or BANNED.search(clause):
+    if not clause or not re.fullmatch(f"[{EXPR_CHARS}{PROP_CHARS}]+", clause) or "--" in clause or BANNED.search(clause):
         raise CoupletError("couplet: give --ensures one plain AnTT expression on one line")
     report = check_crate(find_crate(args.crate), private=args.private, only=args.fn, clause=clause)
     for entry in report["functions"]:
@@ -1653,10 +1954,11 @@ def main():
     acc = sub.add_parser("accept", help="mark a loose function as loose on purpose")
     acc.add_argument("fn", help="the function's name, or CRATE:NAME")
     acc.add_argument("--reason", required=True)
+    acc.add_argument("--keep", help="one line of AnTT naming the part of the answer that must stay fixed")
     args = parser.parse_args()
 
     if args.command == "accept":
-        accept(args.fn, args.reason)
+        accept(args.fn, args.reason, args.keep)
         return
     try:
         return run_check(args)
@@ -1666,16 +1968,21 @@ def main():
         raise
 
 
-def run_check(args):
+def require_bazel():
     if not (ROOT / "bazel" / "rules.bzl").exists():
         raise CoupletError(f"couplet: no Rattle checkout around {HERE}. Clone Couplet into rattle/playground/couplet "
                          "of a built Rattle checkout (see Install in the README).")
     if not shutil.which("bazel"):
         raise CoupletError("couplet: bazel isn't on your PATH. Install bazelisk (it runs as `bazel`), then try again.")
+
+
+def run_check(args):
+    require_bazel()
     if args.command == "strengthen":
         return strengthen(args)
     crates = [(arg, find_crate(arg)) for arg in args.crates]
     settings = load_settings(args.plain)
+    ledger = load_ledger()
     WORK.mkdir(exist_ok=True)
     REPORTS.mkdir(parents=True, exist_ok=True)
     log = lambda text: print(text, file=sys.stderr)   # progress goes to stderr, results to stdout
@@ -1688,9 +1995,9 @@ def run_check(args):
             continue
         log(f"{crate}:")
         start = time.time()
-        report = check_crate(crate_dir, witness=not args.no_witness, log=log, private=args.private)
+        report = check_crate(crate_dir, witness=not args.no_witness, log=log, private=args.private, ledger=ledger)
         report["seconds"] = round(time.time() - start)
-        apply_ledger(report)
+        apply_ledger(report, ledger)
         for entry in report["functions"]:
             entry["name"] = VERDICTS[entry["verdict"]][0]
         reports.append(report)
