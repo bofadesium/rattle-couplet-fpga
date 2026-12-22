@@ -159,6 +159,17 @@ class Rounds(unittest.TestCase):
             self.assertIn(reason, c.unknown_reason(failed, f))
         self.assertEqual(c.unknown_reason({}, f), "no strategy applied")
 
+    def test_unread_public(self):
+        # Couplet can't vouch for a function it never read. Skip one quietly, and it looks like a pass.
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder)
+            (crate / "src").mkdir()
+            (crate / "src/lib.rt").write_text("pub fn a() {}\npub fn b() {}\n")
+            a = c.Function("a", [], "u8", "", True, True, 0)
+            a.file = "lib.rt"
+            self.assertEqual(c.unread_public(crate, [a]), 1)
+            self.assertEqual(c.unread_public(crate, []), 2)
+
 
 class Strategies(unittest.TestCase):
     def test_level_and_leibniz(self):
