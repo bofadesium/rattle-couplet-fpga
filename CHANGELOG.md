@@ -22,15 +22,25 @@ ONE-LINERs that were wrong before:
   Without one it is a DRAFT.
 - A `spec` clause, or one about memory or IO, beside a plain `ensures`. Those are DRAFT now.
 
+Note, 2026-12-22: that last one changes a published verdict. `clauses::quiet` was ONE-LINER since 0.1.0 and is DRAFT now,
+because its `spec` clause can take the place of its `ensures`. Of the 26 functions behind the 0.6.0 numbers, 22 are
+ONE-LINER, 2 COUPLET and 2 DRAFT. The older entries below stay as they were.
+
 The ledger:
 - The hash covers the whole contract, the signature, and the crate's source, specs and build file. A changed
-  spec shows REVISED. So does any edit to those files, and the line says if the contract's own text changed.
+  spec shows REVISED.
+- Any edit in `src/` shows REVISED too, even inside a function body. The line says when the contract's own text
+  is the same.
 - Entries saved by an older Couplet show REVISED until you accept them again.
 
 Crates from other people:
 - Couplet stops on a build file with more than one target, hand-set sources, unproved modules or axioms, or
   anything but plain values. It stops on links that leave the crate, except to Rattle's own `third_party`.
-- It prints how many public functions it didn't read, and exits 2 if there are any.
+- `check` now exits 2 when a public function goes unread, and prints how many. A gate that passed before can fail.
+
+Reading failed builds, from [pull request 3](https://github.com/notrabbits/rattle-couplet/pull/3):
+- An error that Rattle reports twice, once for the crate and once for its tests, counts as one.
+- A type AnTT cuts short no longer stops the run.
 
 What it can't do yet: see definitions change in other crates, or prove that an answer exists at every input
 unless the function is `#[total]`.

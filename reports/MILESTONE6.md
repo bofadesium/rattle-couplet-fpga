@@ -1,5 +1,9 @@
 # Milestone 6: Couplet on real Rattle code
 
+**Note, 2026-12-22:** `by_hand/clauses::quiet` is DRAFT now. It has a `spec` clause beside its `ensures`, and that clause
+can take the place of the others. Couplet read only the `ensures`, so its ONE-LINER claimed too much. Checked again
+today, the 26 functions give 22 ONE-LINER, 2 COUPLET and 2 DRAFT. The results below are kept as they were.
+
 ## Reach by release
 
 | Release | Checkable | Out of 154 top-level pub fns in 238 crates |

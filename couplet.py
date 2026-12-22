@@ -25,9 +25,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent            # playground/couplet
 ROOT = HERE.parent.parent                         # the rattle/ Bazel module
 WORK = HERE / "work"                              # copies of crates; safe to delete
-# Each run writes its witness bodies, reports and attempt log under work/, so a run never changes the
-# published ones that git keeps in evidence/ and reports/.
-EVIDENCE = WORK / "evidence"                      # witness implementations for LOOSE
+# A check only writes under work/. The published files in evidence/ and reports/ stay put, so no run can
+# quietly replace a result.
+EVIDENCE = WORK / "evidence"                      # the two bodies behind each COUPLET
 REPORTS = WORK / "reports"
 ATTEMPTS = Path(os.environ.get("COUPLET_ATTEMPTS", HERE / "attempts"))                     # proof attempts for DRAFT functions, one TOML per function
 ATTEMPT_LOG = Path(os.environ.get("COUPLET_ATTEMPT_LOG", WORK / "attempts.log"))  # every attempt and AnTT's answer, one JSON line each
@@ -37,10 +37,10 @@ LAST_RUN = WORK / "last_run.json"
 
 # Unsigned integer types and their width in bits. A clause sees them as ℕ below 2^bits.
 # usize is 64 bits on x86-64, but a crate without `#![targets("x86_64-linux")]` must also hold at 32 bits.
-# A uniqueness proof below 2^64 covers both; a counterexample must stay below 2^32 to be real on both.
+# So uniqueness is proved below 2^64, which covers both, and a counterexample stays below 2^32, to be real on both.
 WIDTHS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
 SLICE = "&[u8]"
-SLICE_LIMIT = 96    # Keep the existing 64-byte match with 32 bytes of lookahead.
+SLICE_LIMIT = 96    # bytes: room for a 64-byte zlib match and 32 more
 SUPPORTED = set(WIDTHS) | {"bool"}
 CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
 BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
@@ -93,9 +93,11 @@ TOKEN = re.compile(r"""\{-|[{}]|//[^\n]*|/\*|\*/|[bc]?r(#*)"|"|'(?:\\.|[^'\\\n])
 
 
 def strip_comments(text, antt=True):
-    """Hide comments and literals, keeping line breaks and witness insertion points.
-    A contract holds AnTT, where `--` starts a comment and `//` doesn't. In Rust it's the other way round. Text in a
-    contract that the two would end in different places stops the file. With `antt` off, all of it is read as Rust."""
+    """Blank out comments and strings, so a `fn` inside one isn't taken for a function. Everything else keeps its
+    place, because the witness bodies go in by position.
+    A contract holds AnTT, where `--` starts a comment and `//` doesn't. In Rust it's the other way round. If the two
+    would end a piece of a contract in different places, Couplet stops instead of guessing. With `antt` off, all of
+    it is read as Rust."""
     masked = list(text)
     i = head = depth = 0   # head: just after the last brace in Rust. depth: how many braces deep in AnTT, 0 in Rust
     typed = False          # the last AnTT text was the type in `ghost n: { .. } = { .. }`
@@ -294,7 +296,8 @@ def type_defs(source):
 
 def read_structs(source):
     """Top-level `struct Name { field: type, ... }` whose fields are all unsigned integers or bool,
-    with no generics, no ghost fields, plain field names and no model. Others stay unsupported."""
+    with no generics, no ghost fields, plain field names and no model. Others stay unsupported:
+    one missed field could make a loose contract look tight."""
     text = strip_comments(source)
     found, depth, i = {}, 0, 0
     while i < len(text):
@@ -346,6 +349,8 @@ def read_functions(source, private=False):
     counts = {}
     for name, _, _ in defs:
         counts[name] = counts.get(name, 0) + 1
+    # Names can lie. If a file renames `u8`, or defines `P` twice, Couplet can't tell which type a contract
+    # means. Those functions stay DRAFT.
     renamed = {name for name, d, _ in defs if d == 0 and name in SUPPORTED}
     repeated = {name for name, count in counts.items() if count > 1 and name not in SUPPORTED}
     fn_counts = {}
@@ -363,6 +368,7 @@ def read_functions(source, private=False):
             f.skip = f"{hit[0]} is renamed in this file"
         elif not f.skip and (hit := sorted(repeated & f.used_types)):
             f.skip = f"the name {hit[0]} is defined more than once in this file"
+    # Without --private, helpers like zlib's `same_run` get skipped. That one was loose, and Couplet walked right past it.
     return [f for f in all_fns if private or not f.private]
 
 
@@ -520,7 +526,8 @@ def module_path(crate_dir):
     return crate_dir.resolve().relative_to(ROOT)
 
 
-# Settings that choose the files or leave proofs out, and names that tell a build file which folder it is in.
+# Settings that pick the files by hand or leave proofs out. With one of these, a build that passes may prove less
+# than it seems to.
 BY_HAND = ("root", "srcs", "specs", "proofs", "unproved", "axioms")
 RULES = {"rattle_library": "//bazel:rules.bzl", "rattle_binary": "//bazel:rules.bzl",
          "program_test": "//tests:defs.bzl"}   # and the file each one must come from
@@ -789,7 +796,8 @@ def public_functions(source, macros=()):
 
 
 def unread_public(crate_dir, functions):
-    """Public functions in src/ that the report doesn't list, counted file by file."""
+    """How many public functions in src/ the report doesn't list, counted file by file. Left out in silence, they
+    would look like a pass."""
     src, listed, sources = crate_dir / "src", {}, {}
     for f in functions:
         if not f.private:
@@ -826,6 +834,7 @@ def read_crate(crate_dir, root, private=False):
             structs[name] = fields
             if module:
                 names[name] = module.replace("::", "-") + "-" + name
+    # Two files can each define a `P`, and Couplet looks structs up by name. So a function that uses one stays DRAFT.
     clashes = {n for n, count in def_counts.items() if count > 1 and n not in SUPPORTED}
     clashes |= {n for n, fields in structs.items() if fields is None}
     for f in functions:
@@ -841,7 +850,7 @@ def read_crate(crate_dir, root, private=False):
 
 
 def make_copy(crate_dir, tag=""):
-    """Copy the crate under work/, so that nothing in the real crate changes."""
+    """Work on a copy under work/. The real crate is never touched."""
     name = re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir))) + tag
     copy = WORK / name
     if copy.exists():
@@ -895,7 +904,8 @@ from RattleOwnership.Formula.Forms use Trivial
 
 
 class Lemmas:
-    """Builds Couplet.antt, remembering which lines belong to which lemma."""
+    """Builds Couplet.antt and remembers which lines belong to which lemma. AnTT gives its errors by line, so
+    that is how Couplet knows which lemma failed."""
 
     def __init__(self, crate, functions, imports=(), type_imports=()):
         contracts = ""
@@ -957,7 +967,7 @@ class Ty:
         self.antt = STRUCT_NAMES.get(rust, rust) if self.fields else ("Bool" if rust == "bool" else "ℕ")
 
         if rust == SLICE:
-            # Proving uniqueness for every list of naturals covers every real byte slice.
+            # A byte is just a small number. Prove it for every list of numbers, and every real slice comes along.
             self.antt = "RefValue (List ℕ)"
 
     def ranges(self, name):
@@ -1070,7 +1080,8 @@ def signature_line(f, n):
 
 
 def write_type_checks(copy, checked, orig_texts):
-    """Append type-check functions to the end of each source file in the copy that has checked functions."""
+    """Couplet reads types from text, and text can fool it. So each checked source file in the copy gets a few
+    small functions at its end, and Rattle accepts them only if Couplet read the types right."""
     by_file = {}
     for f in checked:
         if f.file is None:
@@ -1089,7 +1100,8 @@ def write_type_checks(copy, checked, orig_texts):
             path.write_text(orig)
             continue
         types = sorted(by_file[rel]["types"])
-        # Always leave a blank line before the first check so body_open stays valid and lines map 1:1.
+        # Couplet's checks go at the very end, after a blank line. Nothing above moves, so the line numbers in
+        # Rattle's errors still point at the right check.
         head = orig + ("\n" if orig.endswith("\n") else "\n\n")
         base = head.count("\n") + 1
         lines = {base + idx: ty for idx, ty in enumerate(types)}
@@ -1125,7 +1137,7 @@ def used_structs(functions):
 
 
 def fields_lemma(name):
-    """AnTT confirms that Couplet listed every field of the struct record."""
+    """AnTT confirms that Couplet listed every field of the struct. A field left out could hide a second answer."""
     ty = Ty(name)
     fields = "; ".join(f"{fl} = v.{fl}" for fl, _ in ty.fields)
     return (f"pub couplet-fields-{ty.antt} : (v : {ty.antt}) → v ≡ record {{ {fields} }}\n"
@@ -1133,6 +1145,7 @@ def fields_lemma(name):
 
 
 def probe_lemmas(f, lemmas):
+    """Two lemmas that are wrong on purpose. AnTT refuses them, and its refusal says what the contract computes to."""
     _, args, binds, _ = inputs(f)
     rt = Ty(f.ret).antt
     lemmas.add(("probe-ens", f.name),
@@ -1146,11 +1159,13 @@ def probe_lemmas(f, lemmas):
 
 
 HASH_PREFIX = "full2-"
+# Signs that AnTT cut the text or left a name folded. Couplet never hashes text like that.
 FULL_BAD = ("…", "cut:", "(unfolded", "couplet_old_", "-as-written")
 
 
 def contract_hash(text, f=None, files=()):
-    """The contract AnTT printed, the types in its signature, and the files it can take a definition from."""
+    """A fingerprint of the contract: the text AnTT printed, the types in the signature, and the crate's files it can
+    take a definition from. If any of that changes, FREE VERSE becomes REVISED. Other crates aren't covered."""
     signature = [(name, ty, STRUCTS.get(ty)) for name, ty in f.params + [("result", f.ret)]] if f else []
     data = json.dumps([text, signature, list(files)], ensure_ascii=False)
     return HASH_PREFIX + hashlib.sha256(data.encode()).hexdigest()[:32]
@@ -1182,7 +1197,9 @@ def probe_is_full(text):
 
 
 def full_contract_lemma(f):
-    """Force AnTT to print the whole unfolded requires × ensures in a refused hole error."""
+    """AnTT shortens a long contract in most messages. When a proof has a hole, it says what the hole still needs,
+    and that text goes much further. So this lemma leaves a hole on purpose. The `simp` fills in the spec names;
+    a plain `?` leaves them folded."""
     olds = [f"couplet_old_{i}" for i in range(len(f.params))] + ["couplet_old_result"]
     news = [f"couplet_in_{i}" for i in range(len(f.params))] + ["couplet_res"]
     eqs = [f"couplet_eq_{i}" for i in range(len(f.params))] + ["couplet_eq_result"]
@@ -1199,6 +1216,8 @@ def full_contract_lemma(f):
             f"couplet-full-{f.cname} ct cc {vars_} = simp ({', '.join(eqs)}) ?")
 
 
+# Cut text can hide a change. AnTT trims long contracts, and if Couplet compared only the trimmed copy, someone could
+# edit the missing part and still see FREE VERSE. So one sign of scissors is enough to refuse it.
 def cut_reason(text):
     if "more than 65536 bytes are shown" in text:
         return "AnTT cut it: it is over 65536 bytes"
@@ -1270,7 +1289,8 @@ def is_unit(text):
 
 
 def vacuous_lemma(f, grind=False):
-    """No input meets requires. Omega first; grind also knows some facts about products and lists."""
+    """No input meets requires. Then any promise holds, and ONE-LINER would mean nothing.
+    Omega first; grind also knows some facts about products and lists."""
     _, args, binds, facts = inputs(f)
     hyps = [h for _, h in facts] + [f"{req_name(f)} ct cc {args}"]
     names = [n for n, _ in facts] + ["hq"]
@@ -1287,8 +1307,13 @@ def uses_bool(f):
     return has_bool(f.ret) or any(has_bool(t) for _, t in f.params)
 
 
+# Two different answers can both keep the same promise. Take the bigger of two numbers and promise only that the
+# result is at least `x` and at least `y`. For 0 and 0, 0 passes and so does 1. The proof is fine. The promise is
+# the weak part.
 def unique_head(f, suffix, req, extra=False, goal=None):
-    """The uniqueness lemma's statement. Returns it, the facts to pass a tactic, and the goal's parts."""
+    """The question Couplet is built on, as a lemma: if res_r and res_s both meet the contract for the same input,
+    they are equal. With `goal`, it claims that instead of "they are equal".
+    Returns the statement, the facts to pass a tactic, and the goal's parts."""
     _, args, binds, facts = inputs(f)
     rt = Ty(f.ret)
     hyps = facts + [(f"rgr{i}", h) for i, h in enumerate(rt.ranges("res_r"))]
@@ -1436,10 +1461,11 @@ def computed_types(output, lemmas, file_name):
 
 
 def counterexample(block, f):
-    """The values in a refusal by omega, as inputs and two results. Missing numbers are 0."""
+    """The values in a refusal by omega, as inputs and two results. Missing numbers are 0.
+    This is only a lead. It counts once confirm_lemma passes."""
     m = re.search(r"at ((?:`[^`]+` = \d+(?:, )?)+)", block)
     rt = Ty(f.ret)
-    # A numeric counterexample cannot tell us the contents of a slice.
+    # omega answers in numbers. It can't say which bytes are in a slice, so there's no lead here.
     if has_slice(f) or not m or not (rt.bound or rt.fields):
         return None
     values = dict(re.findall(r"`([^`]+)` = (\d+)", m.group(1)))
@@ -1466,16 +1492,15 @@ def searched_counterexamples(f, limit=27, req=""):
     if f.ret == "bool":
         return [{"inputs": c, "r": "true", "s": "false"} for c in samples]
     if f.ret == SLICE:
-        # The input can be longer than any allowed result. Try a one-byte
-        # prefix first, then the whole slice as before.
+        # The whole slice can be too long to be an allowed answer. So try a short one first: just one byte.
         slices = [(c, c[p]) for c in samples for p, t in f.params if t == SLICE and c[p]]
         pairs = [{"inputs": c, "r": [], "s": s[:1]} for c, s in slices]
         pairs += [{"inputs": c, "r": [], "s": s} for c, s in slices if len(s) > 1]
         return pairs[:limit]
     if has_slice(f) and ty.bound:
         if samples and ("most", "usize") in f.params:
-            # Leave room for a 32-byte lookahead. Prefer stopping short of the
-            # bound to a witness that only exercises allowed slack at zero.
+            # zlib's `match_about` may go up to 32 bytes past `most`, so make the slices that long.
+            # Inputs with most = 0 go last: stopping short of a real limit says more.
             large = dict(samples[0], most=64)
             for p, t in f.params:
                 if t == SLICE:
@@ -1502,7 +1527,8 @@ def literal_args(f, at):
 
 
 def confirm_lemma(f, cex, req_text, ens_text, tag):
-    """AnTT checks that this input meets requires, and that both results meet ensures."""
+    """No COUPLET without this one. AnTT checks that the input is allowed, that the two results differ, and that
+    both meet ensures."""
     args = literal_args(f, cex["inputs"])
     rt, r, s = Ty(f.ret), cex["r"], cex["s"]
     parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(cex["inputs"][p])]
@@ -1511,7 +1537,7 @@ def confirm_lemma(f, cex, req_text, ens_text, tag):
               (f"{req_name(f)} ct cc {args}", proof_of(req_text)),
               (f"{ens_name(f)} ct cc {args} ({rt.literal(r)})", proof_of(ens_text)),
               (f"{ens_name(f)} ct cc {args} ({rt.literal(s)})", proof_of(ens_text))]
-    # take and drop compute on literals. AnTT needs permission to reduce replicate.
+    # AnTT works out take and drop by itself. For replicate it wants to be asked.
     unfold = "unfolding replicate\n" if has_slice(f) else ""
     return (f"pub couplet-confirm{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
@@ -1519,6 +1545,8 @@ def confirm_lemma(f, cex, req_text, ens_text, tag):
             f"couplet-confirm{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
 
 
+# A contract can ask for something no answer can meet, like a number below 3 and above 5. That's easy to do before the
+# code exists. "At most one answer" is even true of it, so without this check it could pass for a ONE-LINER.
 def impossible_lemma(f, at, req_text, tag):
     """At this input, requires holds and no result meets ensures."""
     args = literal_args(f, at)
@@ -1560,7 +1588,7 @@ def slice_samples(name, req):
 
 
 def candidate_inputs(f, limit=27, req=""):
-    # The last parameter varies fastest. Try longer slices before using up the budget on offsets.
+    # The last parameter changes fastest, so slices go last. Otherwise the tries run out on offsets.
     params = sorted(f.params, key=lambda param: param[1] == SLICE)
     names = [p for p, _ in params]
     choices = [slice_samples(p, req) if t == SLICE else Ty(t).samples() for p, t in params]
@@ -1639,7 +1667,7 @@ def proposal_lemmas(target, f, clause, cex, req, ens):
     head, names, parts = unique_head(f, "strong", req, extra=True)
     trial.add(("unique", f.name), head + each_part(parts, f"grind ({', '.join(names)})"))
     if rt.bound and "→" in clause:
-        # For a maximal prefix, each answer is a candidate for the other's bound.
+        # "The longest match" is a promise about every other answer too. So hold each answer up against the other one.
         head, _, _ = unique_head(f, "maximal", req, extra=True)
         trial.add(("maximal", f.name), head + "omega (pr res_s (omega hs) (grind (hs)), "
                                                "ps res_r (omega hr) (grind (hr)))")
@@ -1652,7 +1680,7 @@ def proposal_lemmas(target, f, clause, cex, req, ens):
               f"pub couplet-exclude : couplet-extra {actual} ({r}) → couplet-extra {actual} ({s}) → ⊥\n"
               f"{unfold}couplet-exclude pr ps = grind (pr, ps)")
 
-    # Find a surviving answer too. A contradiction would rule out any pair.
+    # Look for an answer that still passes, too. A clause nothing can meet also rules out the loose pair.
     values = [cex["r"], cex["s"]]
     if rt.bound:
         for v in at.values():
@@ -1670,6 +1698,7 @@ def proposal_lemmas(target, f, clause, cex, req, ens):
 
 
 def check_proposal(target, f, clause, entry, req, ens, run_all, run):
+    """Try one more ensures clause. Does it rule out the loose pair, and does it leave at most one answer?"""
     result = {"ensures": clause, "case": "unknown", "uniqueness": "unknown"}
     if entry["verdict"] != "loose":
         return dict(result, why="no confirmed loose case to retry")
@@ -1716,6 +1745,8 @@ def balanced_parens(text):
 
 
 def keep_text_error(text):
+    """Why this kept part is refused, or None. It goes straight into a lemma, so it has to be one plain value that
+    uses `result`."""
     if not isinstance(text, str):
         return "kept part must be text"
     if "\n" in text or "\r" in text:
@@ -1841,7 +1872,8 @@ def varies_samples(f, req, limit=27):
 
 
 def varies_lemma(f, at, r, s, req_text, kept_type, tag):
-    """AnTT checks that this input meets requires, both results fit in range, and couplet-kept differs."""
+    """AnTT checks that this input meets requires, both results fit in range, and couplet-kept differs.
+    A kept part that is always the same, like `result - result`, would promise nothing."""
     args = literal_args(f, at)
     rt = Ty(f.ret)
     kr = f"couplet-kept {args} ({rt.literal(r)})" if args else f"couplet-kept ({rt.literal(r)})"
@@ -1870,6 +1902,8 @@ def first_antt_error(failed, log_path):
 
 
 def check_keep(target, f, text, req, ens, run_all, run, copy):
+    """Two proofs, or the kept part is refused: any two allowed results agree on it, and it does depend on the
+    result."""
     if err := keep_text_error(text):
         return {"ok": False, "why": err}
     text = text.strip()
@@ -1944,6 +1978,8 @@ def check_keep(target, f, text, req, ens, run_all, run, copy):
 
 def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
                 only=None, clause=None, ledger=None):
+    """One crate, start to finish: read it, ask AnTT, decide, then build the winning proofs once more.
+    What Couplet can't settle is DRAFT, never a pass."""
     crate_dir = (ROOT / crate_dir).resolve() if not Path(crate_dir).is_absolute() else Path(crate_dir)
     target, root = crate_target(crate_dir), root_file(crate_dir)
     if root is None:
@@ -1998,7 +2034,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         return failed, reason
 
     def collect_errors(lemmas, label):
-        """A failed build needs located errors and a count before we can use its answers."""
+        """One wrong lemma fails the whole build, so work out which ones AnTT refused. If its errors don't add up,
+        Couplet uses none of them."""
         failed, round_ = {}, 1
         while True:
             ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}")
@@ -2021,7 +2058,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                     seen.append(block)
             if expected == len(errors):
                 return failed, None
-            # AnTT caps the error list. Retry every unanswered lemma, in case errors came out of order.
+            # AnTT only prints so many errors. Ask again about every lemma it didn't mention: silence isn't a proof.
             lemmas = lemmas.without(failed)
             if not lemmas.ranges:
                 return failed, None
@@ -2102,7 +2139,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         shapes[f.name] = (req or "?", ens or "?", read_shape(ens))
         contract_text[f.name] = f"requires: {req}\nensures: {ens}"
 
-    # 2. Vacuous, impossible and unique, all in one build.
+    # 2. The real questions, all in one build. Can requires be met? Can ensures? Is there at most one result?
     check_structs = used_structs(checked)
     tried_inputs = {f.name: candidate_inputs(f) for f in checked}   # a lemma's number is its place in this list
     lemmas = Lemmas(crate_name, checked, type_imports=type_imports)
@@ -2130,7 +2167,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     bad_structs = {name for name in check_structs if ("fields", name) not in proved}
     bad_fields = lambda f: [s for s in f.used_structs if s in bad_structs]
 
-    # 3. Confirm each counterexample, so that LOOSE is checked too.
+    # 3. Calling a contract loose takes proof too. A counterexample is only a rumor until AnTT confirms it.
     candidates = {}
     for f in checked:
         if bad_fields(f):
@@ -2156,7 +2193,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         if not broken:
             confirmed = {r[2] for r in confirm.ranges if r[2] not in bad}
 
-    # 3b. Proof attempts, for what is still undecided. Only AnTT's answer counts.
+    # 3b. Still undecided? Try the saved attempts, if there are any. Anyone can suggest a proof, but only AnTT's
+    # answer counts.
     attempts, attempt_cex, accepted = {}, {}, set()
     undecided = [f for f in checked
                  if not bad_fields(f)
@@ -2218,7 +2256,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 elif key not in bad:
                     proved.add(key)
 
-    # 4. Decide, then rebuild with only the winning proofs: that build has to pass.
+    # 4. Decide. A contract nobody can meet is caught before ONE-LINER, because "at most one result" is true of it too.
+    # Then build once more with only the winning proofs. If that fails, every verdict here becomes DRAFT.
     final = Lemmas(crate_name, checked, imports, type_imports=type_imports)
     keep = {}
     for f in checked:
@@ -2356,6 +2395,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
                                "reason": "timeout" if output.startswith("TIMEOUT") else "build"}
     else:
+        # AnTT shortened these contracts. Read them in full before hashing, or the ledger could miss a change.
         need_full = [f for f in checked
                      if not probe_is_full(types.get(("probe-req", f.name)))
                      or not probe_is_full(types.get(("probe-ens", f.name)))]
@@ -2384,6 +2424,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 else:
                     entry["hash"] = None
                     entry["hash_error"] = " ".join(err.split())
+        # The last test for COUPLET: write a body for each of the two answers, and let Rattle judge both.
         for f in checked:
             entry = results[f.name]
             if entry["verdict"] != "loose":
@@ -2429,6 +2470,7 @@ def unknown_reason(failed, f):
 
 # ---------------------------------------------------------------- proof attempts for DRAFT
 
+# Words that skip a proof, or look like they might. An attempt that uses one is refused before it's built.
 BANNED = re.compile(r"unproved|axiom|postulate|proved\s*=\s*false|believe|sorry|admit|trust|\?|\{!", re.I)
 
 
@@ -2437,6 +2479,7 @@ def valid_bytes(value):
 
 
 def refused_attempt(a, f=None):
+    """Why this attempt is refused before it's built, or None."""
     if f and a.get("kind") == "counterexample" and has_slice(f):
         if f.ret == SLICE and (not all(valid_bytes(a.get(k)) for k in ("r", "s")) or a["r"] == a["s"]):
             return "slice results need two different lists of bytes"
@@ -2492,7 +2535,7 @@ def log_attempt(crate_dir, f, n, a, result):
                               **({"author": a["author"]} if a.get("author") else {}), "result": result}, ensure_ascii=False) + "\n")
 
 
-# ---------------------------------------------------------------- witnesses for LOOSE
+# ---------------------------------------------------------------- witnesses for COUPLET
 
 def witness_proof(output, target, f):
     """Rattle names any return goal its default tactic missed. Retry with literal lists unfolded."""
@@ -2526,13 +2569,13 @@ def build_witness(crate_dir, target, root, f, cex, log):
         value = cex[which]
         literal = rt.rust_literal(value)
         if f.ret == SLICE:
-            # Return a prefix borrowed from an input with these exact bytes.
+            # A returned slice has to be borrowed from somewhere. If an input starts with these bytes, borrow it there.
             source_name = next((p for p, t in f.params if t == SLICE and cex["inputs"][p][:len(value)] == value), None)
             literal = f"{source_name}.split_at({len(value)}).0" if source_name else f"&{value}"
         patch = f" return {literal};"
         if test or not f.params:
             patch = f" if {test or 'true'} {{{patch} }}"
-        # A slice pattern checks length and contents without adding a call named len to the proof.
+        # Match the slice with a pattern: it checks length and bytes at once, and keeps `len` out of the proof.
         for p, t in f.params:
             if t == SLICE:
                 patch = f" if let {cex['inputs'][p]} = {p} {{{patch} }}"
@@ -2567,6 +2610,9 @@ def load_ledger():
 
 
 def apply_ledger(report, ledger=None):
+    """Turn an accepted COUPLET into FREE VERSE, but only while its contract is the one that was accepted.
+    If it changed, or can't be read in full, or an older Couplet saved it, it shows REVISED. If its kept part
+    no longer proves, it stays a COUPLET."""
     ledger = load_ledger() if ledger is None else ledger
     keep_checks = report.pop("_keep_checks", {})
     for entry in report["functions"]:
@@ -2605,6 +2651,7 @@ def apply_ledger(report, ledger=None):
 
 
 def accept(fn, reason, keep=None):
+    """Save a COUPLET as loose on purpose, with a reason. Couplet won't accept a contract it couldn't read in full."""
     if not LAST_RUN.exists():
         raise CoupletError("run `couplet check` first")
     last = json.loads(LAST_RUN.read_text())
@@ -2633,6 +2680,7 @@ def accept(fn, reason, keep=None):
             raise CoupletError(f"couplet: {err}")
         require_bazel()
         keep_text = keep.strip()
+        # Check it again now. The last check may be old, and the kept part has to be proved before it's saved.
         report = check_crate(find_crate(crate), witness=False, log=lambda _: None, private=True, only=name,
                              ledger={f"{crate}:{name}": {"hash": entry["hash"], "keep": keep_text}})
         if report.get("error") or not report["functions"]:
