@@ -644,6 +644,97 @@ printf 'pub fn tight(x: u8) -> u8\n    ensures { result ≡ x }\n{\n    x\n}\n' 
 ./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
 check "a linked folder doesn't hide an unread function" grep -q '^odd_crate: 1 public function not read' "$tmp/odd.txt"
 
+# A macro from another crate can ask where it is, and Couplet's copy is somewhere else.
+odd_crate "$load
+rattle_library(name = \"odd_crate\", const_eval = True, deps = [\"//$(python3 -c "import couplet; print(couplet.module_path(couplet.HERE / 'work/odd_below'))")\"])"
+below=work/odd_below
+rm -rf "$below"; cp -r cases/bigger_fixed "$below"
+printf '%s\n\nrattle_library(name = "odd_below")\n' "$load" > "$below/BUILD.bazel"
+printf '#![targets("x86_64-linux")]\n\n#[macro_export]\nmacro_rules! here {\n    () => { file!() };\n}\n' > "$below/src/lib.rt"
+cp -r cases/asks_where/specs "$odd/"
+cp cases/asks_where/proofs/Lib.antt "$odd/proofs/Lib.antt"
+long=$(python3 -c "import couplet; print(len(str(couplet.module_path(couplet.HERE / 'work/odd_crate/src/lib.rt'))))")
+sed '/^pub const TEXT/d; /^#\[total\]/,$d; s/file!()/odd_below::here!()/' cases/asks_where/src/lib.rt > "$odd/src/lib.rt"
+printf '#[total]\npub fn by_path(x: u8) -> u8\n    ensures { specs.pinned %s types.PATH x result }\n{\n    255\n}\n' "$long" >> "$odd/src/lib.rt"
+check "a crate that uses another crate's file!() builds with a loose body" bash -c "cd ../.. && bazel build //$(python3 -c "import couplet; print(couplet.module_path(couplet.HERE / 'work/odd_crate'))")"
+sed -i 's/^    255$/    x/' "$odd/src/lib.rt"   # the copy needs a body that fits its own, tighter contract
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "another crate's file!() is a DRAFT, not a ONE-LINER" test "$?" -eq 2 -a -n "$(grep 'by_path  *DRAFT' "$tmp/odd.txt")"
+# The same macro after a contract that ends on a line like a comment. In a contract, `//` doesn't start one.
+printf '#![targets("x86_64-linux")]\n\npub fn same(x: u8) -> u8\n    ensures {\n        result ≡ x {-\n        // -} } { x } #[macro_export] macro_rules! here { () => { file!() }; }\n' > "$below/src/lib.rt"
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "a line like a comment doesn't hide another crate's file!()" grep -q 'by_path  *DRAFT .*may use `file!`' "$tmp/odd.txt"
+rm -rf "$below"
+
+# `#[path]` can load a module from any file. Couplet says it can't follow, even with --no-fail.
+odd_crate "$load
+$real"
+printf '\npub mod a;\n' >> "$odd/src/lib.rt"
+printf '#[path = "real.txt"]\npub mod b;\n' > "$odd/src/a.rs"
+printf 'pub fn anything(x: u8) -> u8 {\n    x\n}\n' > "$odd/src/real.txt"
+./couplet check --no-witness --no-fail "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "#[path] exits 2, even with --no-fail" test "$?" -eq 2
+check "#[path] is named in the report" grep -q 'src/a.rs uses #\[path\], and Couplet can.t follow' "$tmp/odd.txt"
+
+# These hide `file!()` in a file that Couplet doesn't open. All three were ONE-LINERs for a loose contract.
+hides_path() {  # hides_path CODE DEPS FILE: a crate whose contract is loose as long as PATH is the length of FILE's path
+  odd_crate "$load
+rattle_library(name = \"odd_crate\", const_eval = True, deps = [$2])"
+  cp -r cases/asks_where/specs "$odd/"
+  cp cases/asks_where/proofs/Lib.antt "$odd/proofs/Lib.antt"
+  { printf '#![targets("x86_64-linux")]\n\n%s\n\n' "$1"
+    printf '#[total]\npub fn by_path(x: u8) -> u8\n    ensures { specs.pinned %s types.PATH x result }\n{\n    x\n}\n' "$(python3 -c "import couplet; print(len(str(couplet.module_path(couplet.HERE / '$odd/src/$3'))))")"
+  } > "$odd/src/lib.rt"
+}
+below_label="\"//$(python3 -c "import couplet; print(couplet.module_path(couplet.HERE / 'work/odd_below'))")\""
+in_hidden='pub mod a;
+pub const PATH: usize = a::hidden::PATH;'
+
+hides_path "$in_hidden" "" hidden.txt
+printf '#! "\n#[path = "hidden.txt"] pub mod hidden; // "\n' > "$odd/src/a.rs"
+printf 'pub const PATH: usize = core::file!().len();\n\npub fn unseen(x: u8) -> u8 {\n    x\n}\n' > "$odd/src/hidden.txt"
+./couplet check --no-witness --no-fail "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "#[path] after a line like #! \" exits 2" test "$?" -eq 2 -a -z "$(grep ONE-LINER "$tmp/odd.txt")"
+
+mkdir -p "$below/src"
+printf '%s\n\nrattle_library(name = "odd_below")\n' "$load" > "$below/BUILD.bazel"
+printf '#![targets("x86_64-linux")]\n\n#[macro_export]\nmacro_rules! load {\n    ($m:meta $($rest:tt)*) => { #[$m] $($rest)* };\n}\n' > "$below/src/lib.rt"
+hides_path "$in_hidden" "$below_label" hidden.txt
+printf 'odd_below::load!(path = "hidden.txt" pub mod hidden;);\n' > "$odd/src/a.rs"
+printf 'pub const PATH: usize = core::file!().len();\n' > "$odd/src/hidden.txt"
+./couplet check --no-witness --no-fail "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "a #[path] that a macro puts together exits 2" test "$?" -eq 2 -a -z "$(grep ONE-LINER "$tmp/odd.txt")"
+
+mkdir -p "$below/other"; rm "$below/src/lib.rt"
+printf '# "//bazel:rules.bzl"\nload(":w.bzl", "rattle_library")\n\nrattle_library(name = "odd_below")\n' > "$below/BUILD.bazel"
+printf 'load("//bazel:rules.bzl", _library = "rattle_library")\n\ndef rattle_library(name):\n    _library(name = name, root = "other/lib.rt", srcs = ["other/lib.rt"])\n' > "$below/w.bzl"
+printf '#![targets("x86_64-linux")]\n\n#[macro_export]\nmacro_rules! here {\n    () => { file!() };\n}\n' > "$below/other/lib.rt"
+hides_path 'pub const PATH: usize = odd_below::here!().len();' "$below_label" lib.rt
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "a crate below with a build rule of its own means DRAFT" grep -q 'by_path  *DRAFT' "$tmp/odd.txt"
+rm -rf "$below"
+
+# A module that is a link to another one has functions of its own.
+odd_crate "$load
+$real"
+mv "$odd/src/lib.rt" "$odd/src/a.rt"
+sed -i '/^#!\[targets/d' "$odd/src/a.rt"
+ln -s a.rt "$odd/src/b.rt"
+printf '#![targets("x86_64-linux")]\n\npub mod a;\npub mod b;\n' > "$odd/src/lib.rt"
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "a crate with a linked module exits 0" test "$?" -eq 0
+check "a linked module is checked like any other" grep -q 'odd_crate::b::bigger  *ONE-LINER' "$tmp/odd.txt"
+
+# A broken ledger or attempts file gives one line and exit 2. Exit 1 would read as COUPLET.
+printf '{"some/crate:f": {"hash": "full2-0"}}' > "$tmp/no_reason.json"
+no_reason() { COUPLET_LEDGER="$tmp/no_reason.json" one_line "some/crate:f has no reason" check cases/bigger_weak; }
+check "a ledger entry without a reason is one line" no_reason
+attempts=$tmp/attempts/$(python3 -c "import couplet, re; print(re.sub(r'\W', '_', str(couplet.module_path(couplet.HERE / 'cases/slices'))))")
+mkdir -p "$attempts"
+printf '[[attempt]\n' > "$attempts/long_prefix.toml"
+COUPLET_ATTEMPTS="$tmp/attempts" ./couplet check cases/slices > "$tmp/attempts.txt" 2>&1
+check "a broken attempts file exits 2 with no traceback" test "$?" -eq 2 -a -z "$(grep Traceback "$tmp/attempts.txt")" -a -n "$(grep "can't read .*toml" "$tmp/attempts.txt")"
+
 # Bytes that aren't text give one line about this crate, not a traceback.
 odd_crate "$load
 $real"

@@ -101,6 +101,8 @@ def strip_comments(text, antt=True):
     masked = list(text)
     i = head = depth = 0   # head: just after the last brace in Rust. depth: how many braces deep in AnTT, 0 in Rust
     typed = False          # the last AnTT text was the type in `ghost n: { .. } = { .. }`
+    if re.match(r"\ufeff?#!(?!\s*\[)", text):
+        raise ValueError("the first line starts with `#!`, and Rattle may not read that line")
 
     def odd(what):
         raise ValueError(f"a contract has {what} in it, on line {text.count(chr(10), 0, m.start()) + 1}")
@@ -533,6 +535,18 @@ RULES = {"rattle_library": "//bazel:rules.bzl", "rattle_binary": "//bazel:rules.
          "program_test": "//tests:defs.bzl"}   # and the file each one must come from
 
 
+def origins(tree, name):
+    """The files a build file loads this name from. "here" stands for a name the file sets or renames itself."""
+    nodes = list(ast.walk(tree))
+    found = ["here" for n in nodes if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store)]
+    for n in nodes:
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "load" and n.args:
+            if name in [getattr(a, "value", "") for a in n.args[1:]]:
+                found.append(str(getattr(n.args[0], "value", "")).removeprefix("@rattle"))
+            found += ["here" for k in n.keywords if k.arg == name]
+    return found
+
+
 def crate_rule(crate_dir):
     """The rule and name of the crate's one target. A build file is close enough to Python for ast to read it,
     so comments don't count. Anything but one plain target stops here: Couplet might read the wrong files."""
@@ -557,10 +571,7 @@ def crate_rule(crate_dir):
         if k.arg is None or k.arg in BY_HAND:
             raise CoupletError(f"couplet: {path} sets {k.arg or 'arguments'} by hand, so Couplet can't tell what counts.")
     loads = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == "load"]
-    origins = [n.args[0].value for n in loads if n.args and all(isinstance(a, ast.Constant) for a in n.args)
-               and rule in [a.value for a in n.args[1:]]]
-    if [o.removeprefix("@rattle") for o in map(str, origins)] != [RULES[rule]] or \
-            any(k.arg == rule for n in loads for k in n.keywords):
+    if origins(tree, rule) != [RULES[rule]]:
         raise CoupletError(f"couplet: {path} doesn't load {rule} from {RULES[rule]}.")
     inside = f"//{crate_dir.resolve().relative_to(ROOT)}" if crate_dir.resolve().is_relative_to(ROOT) else "//"
     for n in loads:
@@ -650,6 +661,117 @@ def root_file(crate_dir):
     return rt if rt.exists() else None
 
 
+# Couplet proves things about a copy, and a crate can ask where it is: `file!()` gives the path, `include_str!` gives
+# the text, and the copy's are longer. Then a proof about the copy says nothing about the crate.
+ASKS_WHERE = re.compile(r"\b(?:file|include_str)\b")
+COMMENT_LINE = re.compile(r'(?m)^[ \t]*//(?:(?!\*/)[^"}\n])*$')   # with a `"`, `}` or `*/`, code could follow on the line
+PATH_ATTRIBUTE = re.compile(r"#\s*!?\s*\[(?:[^\]]*\bpath|\s*\$\w+)\s*=")
+
+
+def source_files(folder):
+    """Every `.rt` and `.rs` file in its src/, by the path that leads to it, with its text. Links are followed."""
+    found = sorted(Path(f) / n for f, _, names in os.walk(folder / "src", followlinks=True) for n in names)
+    return {path: path.read_text(errors="replace") for path in found if path.suffix in (".rt", ".rs") and path.is_file()}
+
+
+def loads_by_path(text):
+    """Whether this source may use `#[path]`. Rattle then loads a module from any file in src/, whatever its name, even
+    one that is a module already. A macro can write the attribute too."""
+    try:
+        text = strip_comments(text, antt=False)
+    except (ValueError, IndexError):
+        pass
+    return bool(PATH_ATTRIBUTE.search(text))
+
+
+def other_file(folder):
+    """A file in its src/ that isn't `.rt` or `.rs`, or None. Only `#[path]` can make Rattle read one as source."""
+    return next((path for f, _, names in os.walk(folder / "src", followlinks=True) for path in (Path(f) / n for n in names)
+                 if path.suffix not in (".rt", ".rs")), None)
+
+
+def says_path(folder):
+    """Whether its source has the word `path` anywhere. Without it, no macro can put a `#[path]` together."""
+    return any(re.search(r"\bpath\b", text) for text in source_files(folder).values())
+
+
+def unfollowed(folder):
+    """Why Couplet can't tell which files Rattle reads for this crate, or None."""
+    for path, text in source_files(folder).items():
+        if loads_by_path(text):
+            return f"{path.relative_to(folder)} uses #[path], and Couplet can't follow what that loads"
+    if (other := other_file(folder)) and says_path(folder):
+        return (f"the source has the word `path`, so it may load {other.relative_to(folder)} with #[path], and Couplet "
+                "can't follow that")
+    return None
+
+
+def build_target(folder, name):
+    """The rule and the arguments of this target, from its build file, or None if Couplet can't tell."""
+    try:
+        tree = ast.parse((folder / "BUILD.bazel").read_text())
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
+    for call in [n.value for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]:
+        args = {k.arg: k.value for k in call.keywords}
+        if isinstance(call.func, ast.Name) and getattr(args.get("name"), "value", None) == name:
+            rule = call.func.id
+            known = origins(tree, rule) == ([] if rule == "alias" else [RULES.get(rule)])
+            return (rule, args) if known and not {None, "root", "srcs"} & set(args) else None
+    return None
+
+
+def labels_in(node):
+    """The labels in a list, a `select`, or a sum of them. None if there's anything else in it."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.List):
+        parts = node.elts
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = [node.left, node.right]
+    elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "select" and node.args \
+            and isinstance(node.args[0], ast.Dict):
+        parts = node.args[0].values
+    else:
+        return None
+    found = [labels_in(part) for part in parts]
+    return None if None in found else sum(found, [])
+
+
+def asks_where(crate_dir):
+    """Why Couplet's copy might not mean the same as the crate, or None. A macro from another crate can ask too, so
+    this reads the crates below as well. Rattle's own library has no such macro."""
+    queue, seen = [(crate_dir, crate_target(crate_dir), "the crate", None)], set()
+    while queue:
+        folder, name, shown, other = queue.pop()   # other: a file that a macro from here could load, see `other_file`
+        if (folder, name, other) in seen:
+            continue
+        seen.add((folder, name, other))
+        found = build_target(folder, name)
+        labels = labels_in(found[1].get("actual" if found[0] == "alias" else "deps", ast.List([]))) if found else None
+        if labels is None:
+            return f"Couplet can't tell what {shown} is made of, so its copy might not mean the same"
+        if found[0] != "alias":
+            for path, text in source_files(folder).items():
+                if ASKS_WHERE.search(COMMENT_LINE.sub("", text)):
+                    return (f"{shown} may use `file!` or `include_str!` (in {path.relative_to(folder)}), and Couplet's copy "
+                            "would get another answer")
+            if why := unfollowed(folder):
+                return f"in {shown}, {why}"
+            if other and says_path(folder):
+                return f"a macro from {shown} may load {other.name} with #[path], and Couplet can't follow that"
+            other = other or other_file(folder)
+        for label in labels:
+            package, _, target = label.removeprefix("@rattle").partition(":")
+            if package.startswith("//library/"):
+                continue
+            if package and not package.startswith("//"):
+                return f"Couplet can't follow {label}, so its copy might not mean the same"
+            below = ROOT / package[2:] if package else folder
+            queue.append((below, target or below.name, label, other))
+    return None
+
+
 CFG = re.compile(r"#\s*!?\s*\[\s*cfg(?:_attr)?\b")
 CFG_MOD = re.compile(r"#\s*\[\s*cfg\s*\([^()]*\)\s*\]\s*(?:#\s*\[[^\[\]]*\]\s*)*(?:pub\s+)?mod\s+\w+\s*[;{]")
 
@@ -684,10 +806,10 @@ def declared_mods(source):
 
 def module_files(crate_dir, root):
     """The crate's source files with their module path, walked from the root:
-    `mod x;` counts only at the top level of a file that is itself part of the crate."""
+    `mod x;` counts only at the top level of a file that is itself part of the crate. A file that is a link to
+    another one is still a module of its own."""
     src = crate_dir / "src"
     found, queue = [(root, "")], [(root, ())]
-    seen = {root.resolve()}
     while queue:
         current, parts = queue.pop(0)
         folder = src if current == root else current.with_suffix("")
@@ -695,8 +817,7 @@ def module_files(crate_dir, root):
             if name in ("lib", "main", "mod"):
                 continue
             child = folder / f"{name}.rt"
-            if child.exists() and child.resolve() not in seen:
-                seen.add(child.resolve())
+            if child.exists():
                 child_parts = parts + (name,)
                 found.append((child, "::".join(child_parts)))
                 queue.append((child, child_parts))
@@ -798,18 +919,13 @@ def public_functions(source, macros=()):
 def unread_public(crate_dir, functions):
     """How many public functions in src/ the report doesn't list, counted file by file. Left out in silence, they
     would look like a pass."""
-    src, listed, sources = crate_dir / "src", {}, {}
+    listed, sources = {}, source_files(crate_dir)   # bad_link has refused links that go round
     for f in functions:
         if not f.private:
-            path = (src / f.file).resolve()
+            path = crate_dir / "src" / f.file
             listed[path] = listed.get(path, 0) + 1
-    for folder, _, names in os.walk(src, followlinks=True):   # bad_link has refused links that go round
-        for path in (Path(folder) / n for n in names):
-            real = path.resolve()
-            if path.suffix in (".rt", ".rs") and path.is_file():
-                sources[real] = path.read_text(errors="replace")
     macros = {name for source in sources.values() for name in MACRO_NAME.findall(source)}
-    return sum(max(0, public_functions(source, macros) - listed.get(real, 0)) for real, source in sources.items())
+    return sum(max(0, public_functions(source, macros) - listed.get(path, 0)) for path, source in sources.items())
 
 
 def read_crate(crate_dir, root, private=False):
@@ -1985,10 +2101,15 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
     if root is None:
         return {"crate": str(module_path(crate_dir)), "error": "no src/lib.rt or src/main.rt", "functions": []}
     try:
+        if why := unfollowed(crate_dir):
+            raise ValueError(why)
         functions = read_crate(crate_dir, root, private)
     except (ValueError, IndexError) as error:
         return {"crate": str(module_path(crate_dir)), "target": target, "functions": [],
                 "error": f"couldn't read the source ({error})"}
+    copy_differs = asks_where(crate_dir)
+    for f in functions:
+        f.skip = f.skip or copy_differs
     if only is not None:
         functions = [f for f in functions if f.name == only]
         if len(functions) != 1:
@@ -2478,15 +2599,30 @@ def valid_bytes(value):
     return isinstance(value, list) and all(type(b) is int and 0 <= b < 256 for b in value)
 
 
+def is_value(rust, value):
+    """Whether a value from an attempts file has the shape of this type. AnTT checks its size."""
+    ty = Ty(rust)
+    if ty.fields:
+        return isinstance(value, dict) and all(is_value(t, value.get(name)) for name, t in ty.fields)
+    return valid_bytes(value) if rust == SLICE else type(value) is (bool if rust == "bool" else int)
+
+
 def refused_attempt(a, f=None):
     """Why this attempt is refused before it's built, or None."""
     if f and a.get("kind") == "counterexample" and has_slice(f):
         if f.ret == SLICE and (not all(valid_bytes(a.get(k)) for k in ("r", "s")) or a["r"] == a["s"]):
             return "slice results need two different lists of bytes"
-        inputs = a.get("inputs", {})
+        inputs = a["inputs"] if isinstance(a.get("inputs"), dict) else {}
         for name, ty in f.params:
             if ty == SLICE and not valid_bytes(inputs.get(name)):
                 return f"{name} needs a list of bytes"
+    if f and a.get("kind") == "counterexample":
+        inputs = a.get("inputs")
+        if not isinstance(inputs, dict) or not all(is_value(t, inputs.get(name)) for name, t in f.params) \
+                or not all(is_value(f.ret, a.get(k)) for k in ("r", "s")):
+            return "a counterexample needs inputs, r and s, each with a value of its type"
+    elif f and "body" not in a:
+        return "it has no body"
     imports = a.get("imports", [])
     if not isinstance(imports, list) or not all(
         isinstance(i, str) and re.fullmatch(r"from [A-Za-z0-9_.]+ use [^\r\n]+", i) for i in imports
@@ -2508,8 +2644,14 @@ def load_attempts(crate_dir, f):
     path = ATTEMPTS / re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir))) / f"{f.cname}.toml"
     if not path.exists():
         return []
+    try:
+        attempts = tomllib.loads(path.read_text(encoding="utf-8")).get("attempt", [])
+    except (tomllib.TOMLDecodeError, UnicodeError) as error:
+        raise CoupletError(f"couplet: can't read {path}: {str(error).splitlines()[0]}") from error
+    if not isinstance(attempts, list) or not all(isinstance(a, dict) for a in attempts):
+        raise CoupletError(f"couplet: {path} needs each attempt under [[attempt]]")
     found = []
-    for a in tomllib.loads(path.read_text()).get("attempt", [])[:ATTEMPT_LIMIT]:
+    for a in attempts[:ATTEMPT_LIMIT]:
         a["refused_before_build"] = refused_attempt(a, f)
         found.append(a)
     return found
@@ -2606,7 +2748,13 @@ def build_witness(crate_dir, target, root, f, cex, log):
 # ---------------------------------------------------------------- ledger
 
 def load_ledger():
-    return json.loads(LEDGER.read_text()) if LEDGER.exists() else {}
+    ledger = json.loads(LEDGER.read_text()) if LEDGER.exists() else {}
+    if not isinstance(ledger, dict):
+        raise CoupletError(f"couplet: {LEDGER} isn't a list of accepted functions")
+    for key, item in ledger.items():
+        if not isinstance(item, dict) or not isinstance(item.get("reason"), str):
+            raise CoupletError(f"couplet: in {LEDGER}, {key} has no reason. Accept it again with --reason.")
+    return ledger
 
 
 def apply_ledger(report, ledger=None):

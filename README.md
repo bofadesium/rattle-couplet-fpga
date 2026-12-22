@@ -50,7 +50,7 @@ couplet 0.6.0: 2 functions in 2 crates
 
 Couplet runs on top of a built Rattle checkout. Building Rattle takes hours the first time; see
 [Rattle's README](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source).
-Couplet also needs Python 3.11 or newer and `bazel` (or `bazelisk`) on the PATH.
+Couplet also needs Python 3.11 or newer and `bazel` on the PATH (bazelisk works if it runs as `bazel`).
 
 From the top of your Rattle checkout (the folder that holds `rattle/` and `antt/`), one command installs
 Couplet and runs the demo:
@@ -82,8 +82,9 @@ for a [working CI example](examples/ci.sh), and read
 [As a gate](docs/json.md#as-a-gate-for-other-peoples-crates) before you check crates you didn't write.
 
 `accept` records the contract in `couplet.ledger.json` (or the path in `COUPLET_LEDGER`). The function
-shows as FREE VERSE until its contract changes, then as REVISED. Write `crate/path:inner::name` when a name
-is in more than one crate.
+shows as FREE VERSE until its contract changes, then as REVISED if it still comes out COUPLET. If it is now
+ONE-LINER, DRAFT or WRITER'S BLOCK, it shows that. Write `crate/path:inner::name` when a name is in more
+than one crate.
 
 The hash covers the full contract, the types in the signature, and every file in the crate that can change
 what the contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, any AnTT library inside the crate, and
@@ -117,7 +118,7 @@ Couplet refuses, because the part isn't fixed: at `most = 64`, both 0 and 64 pas
 Couplet checks the crate again and accepts only if AnTT proves that any two allowed answers give the
 same value for that part, and confirms one allowed input and two in-range results where the part
 differs. Constants and expressions like `0` or `result - result` are refused. Common names (`min`, `+`,
-`-`, `*`, `length`, `take`, `drop`) and `s.now` work without imports.
+`-`, `*`, and with a byte slice `length`, `take`, `drop`) and `s.now` work without imports.
 
 The ledger stores the expression under `"keep"`, and every `check` proves it again while the contract
 hash matches. If that proof fails, times out, or the text in the ledger is refused, the function stays
@@ -190,6 +191,8 @@ Ask for one zero at the start of `[0]`. Both 0 and 1 pass.
 
 [Open Rattle PR 1060](experiments/pr1060/README.md) adds one promise to each match helper. With it, `equal_bytes`,
 `match8`, `match16`, `match32`, `extend_match` and `header::same_run` are ONE-LINER. `match_about` stays a COUPLET.
+Five of those ONE-LINERs need the saved proof attempts (`COUPLET_ATTEMPTS`). Without them only `match8`
+and `match_about` get a verdict.
 
 See [the adder run](reports/DOGFOOD.md) for a full adder and a 4-bit adder.
 
@@ -244,7 +247,7 @@ same: all 10 pinned tight, all 10 open loose.
 
 Runs 5 and 6 used two different models on the same 20 functions. In both, every answer Couplet settled matched
 its label: pinned ones came out ONE-LINER, open ones COUPLET. They part ways elsewhere.
-In run 5, the three `some_byte` contracts don't build. In run 6, five answers hold two contracts each, so
+In run 5, the three `some_byte` contracts don't build. In run 6, five answers hold more than one contract, so
 there is nothing to check. Two `some_byte` answers have no `ensures`, and two `divide` answers stay DRAFT.
 Four answers miss their description, and two of those still come out COUPLET: a contract can allow two
 answers and still allow the wrong ones. Two models, small functions: this says nothing about larger code.
@@ -286,6 +289,13 @@ The scan counts signatures. Run `couplet check` for verdicts.
   `some_byte` promises only `result < 256`.
 - `divide` is DRAFT when its contract says `x ≡ quot * d + rem` and `rem < d`. That pins one answer, but
   `omega` can't reason about `quot * d`, a product of two unknowns, so Couplet finds no proof.
+- If a crate, or a non-library dependency, has the word `file` or `include_str` anywhere but a plain comment
+  on its own line, every function is DRAFT, even when it's only a variable name. A comment with `"`, `}` or `*/`
+  in it counts too, since code could follow. Outside `library/`, that and the next limit cover about one in six
+  crates of the Rattle checkout.
+- Couplet can't follow `#[path]`. In your crate it says so and exits 2, also with `--no-fail`. In a
+  non-library dependency it means DRAFT. The same goes for a `src/` folder with another kind of file in it, even a
+  license, when the source has the word `path`: a macro could load that file.
 - Every verdict except DRAFT rests on a lemma AnTT checked. You also trust that Couplet states each lemma
   correctly. The lemma files stay in `work/<crate>/couplet-*.antt` for review.
 
@@ -348,8 +358,9 @@ also keeps a ledger of contracts that are loose on purpose.
 tests/run.sh
 ```
 
-It checks every case in `cases/` and `examples/` against [tests/expected.txt](tests/expected.txt), then
-runs the command-line tests, and fails if any verdict changes. About eight minutes on a laptop.
+It checks the cases and examples listed in [tests/expected.txt](tests/expected.txt), then runs the
+command-line tests, and fails if any verdict changes. `cases/decoy_module` has no functions to list, so
+the command-line tests check it. About eight minutes on a laptop.
 
 ## License
 

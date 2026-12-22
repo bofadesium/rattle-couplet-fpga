@@ -73,3 +73,5 @@ cases/other_clauses plain tight
 cases/test_decoy wrap unknown
 cases/test_decoy add unknown
 cases/test_decoy never unknown
+cases/asks_where by_path unknown
+cases/asks_where by_text unknown
