@@ -136,6 +136,40 @@ class Rounds(unittest.TestCase):
         broken = {"error": "bad path", "functions": []}
         self.assertEqual(c.exit_code([broken], no_fail=True), 2)
 
+    def test_cut_reason(self):
+        # AnTT trims long contracts. Trust the trimmed copy, and a change can hide in the part that's gone.
+        cuts = {"more than 65536 bytes are shown": "over 65536 bytes",
+                "the first 4096 of 20000 bytes are shown": "over 16384 bytes",
+                "[cut: the text would exceed the display's cap]": "display cap",
+                "\u2026[not reached]": "not reached",
+                "(unfolded": "contains (unfolded"}
+        for text, reason in cuts.items():
+            self.assertIn(reason, str(c.cut_reason(text)))
+        # A whole contract has nothing to answer for.
+        self.assertIsNone(c.cut_reason("result < 5"))
+
+    def test_unknown_reason(self):
+        # DRAFT means Couplet doesn't know. The least it can do is say why, and get the reason right.
+        f = c.Function("f", [], "u8", "", True, True, 0)
+        reasons = {"step limit reached": "a tactic hit its step limit",
+                   "x < 5 does not follow": "omega found no proof",
+                   "wrong type": "AnTT refused the lemma: wrong type"}
+        for error, reason in reasons.items():
+            failed = {("unique", "f"): [error]}
+            self.assertIn(reason, c.unknown_reason(failed, f))
+        self.assertEqual(c.unknown_reason({}, f), "no strategy applied")
+
+    def test_unread_public(self):
+        # Couplet can't vouch for a function it never read. Skip one quietly, and it looks like a pass.
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder)
+            (crate / "src").mkdir()
+            (crate / "src/lib.rt").write_text("pub fn a() {}\npub fn b() {}\n")
+            a = c.Function("a", [], "u8", "", True, True, 0)
+            a.file = "lib.rt"
+            self.assertEqual(c.unread_public(crate, [a]), 1)
+            self.assertEqual(c.unread_public(crate, []), 2)
+
 
 class Strategies(unittest.TestCase):
     def test_level_and_leibniz(self):
