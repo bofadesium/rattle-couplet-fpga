@@ -35,3 +35,43 @@ fn zeros(bytes: &[u8]) -> usize
 {
     0
 }
+
+#[total]
+pub fn up_to_three(s: &[u8]) -> &[u8]
+    requires { 3 ≤ length s.now }
+    ensures { length result.now ≤ 3 }
+{
+    s.split_at(3).0
+}
+
+#[total]
+pub fn less_than_two(s: &[u8]) -> &[u8]
+    requires { 2 ≤ length s.now }
+    ensures { length result.now < 2 }
+{
+    s.split_at(1).0
+}
+
+#[total]
+pub fn marker_size(s: &[u8]) -> usize
+    requires { (2 ≤ length s.now) × (take 2 s.now ≡ (1 ∷ 0 ∷ [])) }
+    ensures { result ≤ length s.now }
+{
+    s.len()
+}
+
+#[total]
+pub fn exact_size(s: &[u8]) -> usize
+    requires { 2 ≤ length s.now }
+    ensures { result ≡ length s.now }
+{
+    s.len()
+}
+
+#[total]
+pub fn long_prefix(s: &[u8]) -> usize
+    requires { 97 ≤ length s.now }
+    ensures { result ≤ length s.now }
+{
+    s.len()
+}

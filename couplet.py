@@ -39,6 +39,7 @@ LAST_RUN = WORK / "last_run.json"
 # A uniqueness proof below 2^64 covers both; a counterexample must stay below 2^32 to be real on both.
 WIDTHS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
 SLICE = "&[u8]"
+SLICE_LIMIT = 96    # Keep the existing 64-byte match with 32 bytes of lookahead.
 SUPPORTED = set(WIDTHS) | {"bool"}
 CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
 BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
@@ -530,7 +531,7 @@ class Ty:
 
     def samples(self, limit=9):
         if self.rust == SLICE:
-            return [[], [0], [1], [255], [0, 1], [0] * 8, [0] * 16, [0] * 32]
+            return [[], [0], [1], [255], [0, 1], [1, 0], [0, 0, 0], [0] * 8, [0] * 16, [0] * 32]
         if self.fields:
             combos = itertools.product(*[Ty(t).samples() for _, t in self.fields])
             return [dict(zip([f for f, _ in self.fields], c)) for c in itertools.islice(combos, limit)]
@@ -788,17 +789,23 @@ def counterexample(block, f):
             "r": value("res_r", f.ret), "s": value("res_s", f.ret)}
 
 
-def searched_counterexamples(f, limit=27):
+def searched_counterexamples(f, limit=27, req=""):
     """For a bool result, the only possible pair is true and false: try them at sample inputs. For a
     struct with a bool field (where omega prints no values), try results that differ in one field."""
-    if f.ret == "bool":
-        return [{"inputs": c, "r": "true", "s": "false"} for c in candidate_inputs(f, limit)]
     ty = Ty(f.ret)
+    if not has_slice(f) and f.ret != "bool" and not (ty.fields and has_bool(f.ret)):
+        return []
+    samples = candidate_inputs(f, limit, req)
+    if f.ret == "bool":
+        return [{"inputs": c, "r": "true", "s": "false"} for c in samples]
     if f.ret == SLICE:
-        return [{"inputs": c, "r": [], "s": c[p]} for c in candidate_inputs(f, limit)
-                for p, t in f.params if t == SLICE and c[p]]
+        # The input can be longer than any allowed result. Try a one-byte
+        # prefix first, then the whole slice as before.
+        slices = [(c, c[p]) for c in samples for p, t in f.params if t == SLICE and c[p]]
+        pairs = [{"inputs": c, "r": [], "s": s[:1]} for c, s in slices]
+        pairs += [{"inputs": c, "r": [], "s": s} for c, s in slices if len(s) > 1]
+        return pairs[:limit]
     if has_slice(f) and ty.bound:
-        samples = candidate_inputs(f, limit)
         if samples and ("most", "usize") in f.params:
             # Leave room for a 32-byte lookahead. Prefer stopping short of the
             # bound to a witness that only exercises allowed slack at zero.
@@ -809,13 +816,13 @@ def searched_counterexamples(f, limit=27):
             samples[-1] = large
             samples.sort(key=lambda c: c["most"] == 0)
         return [{"inputs": c, "r": 0, "s": 1} for c in samples]
-    if not (ty.fields and (has_bool(f.ret) or has_slice(f))):
+    if not ty.fields:
         return []
     results = ty.samples()
     pairs = [(r, s) for i, r in enumerate(results) for s in results[i + 1:]
              if sum(r[k] != s[k] for k in r) == 1]
     found = []
-    for c in candidate_inputs(f, limit):
+    for c in samples:
         for r, s in pairs:
             found.append({"inputs": c, "r": r, "s": s})
             if len(found) >= limit:
@@ -859,11 +866,25 @@ def impossible_lemma(f, at, req_text, tag):
             f"couplet-impossible{tag}-{f.cname} ct cc = ({proof_of(req_text)}, {proof})")
 
 
-def candidate_inputs(f, limit=27):
+def slice_samples(name, req):
+    """Use a literal length bound as a hint. AnTT still checks the entire requires."""
+    samples = Ty(SLICE).samples()
+    length = rf"length\s+in_{re.escape(name)}\.now\b"
+    # AnTT prints strict bounds as ≤ and equality as Path.
+    bounds = re.findall(rf"\b(\d{{1,3}}) ≤ {length}", req)
+    bounds += re.findall(rf"Path ℕ \({length}\) (\d{{1,3}})\b", req)
+    n = max(map(int, bounds), default=0)
+    if not 2 <= n <= SLICE_LIMIT:
+        return samples
+    choices = [[0] * n, [i % 2 for i in range(n)], [1] + [0] * (n - 1), [255] * n]
+    return choices + [s for s in samples if len(s) > n]
+
+
+def candidate_inputs(f, limit=27, req=""):
     # The last parameter varies fastest. Try longer slices before using up the budget on offsets.
     params = sorted(f.params, key=lambda param: param[1] == SLICE)
     names = [p for p, _ in params]
-    choices = [Ty(t).samples() for _, t in params]
+    choices = [slice_samples(p, req) if t == SLICE else Ty(t).samples() for p, t in params]
     return [dict(zip(names, combo)) for combo in itertools.islice(itertools.product(*choices), limit)]
 
 
@@ -1085,7 +1106,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 cex = counterexample(block, f)
                 if cex and cex["r"] != cex["s"] and cex not in found:
                     found.append(cex)
-        candidates[f.name] = found[:3] or searched_counterexamples(f)
+        candidates[f.name] = found[:3] or searched_counterexamples(f, req=shapes[f.name][0])
     confirm = Lemmas(crate_name, checked)
     for f in checked:
         req, ens, _ = shapes[f.name]
@@ -1237,15 +1258,20 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
                                "reason": "timeout" if output.startswith("TIMEOUT") else "build"}
-    elif clause is not None:
-        f, = checked
-        req, ens, _ = shapes[f.name]
-        report["proposal"] = check_proposal(target, f, clause, results[f.name], req, ens, run_all, run)
-    elif witness:
+    else:
         for f in checked:
-            if results[f.name]["verdict"] == "loose":
-                results[f.name]["witness"] = build_witness(crate_dir, target, root, f,
-                                                           results[f.name]["counterexample"], log)
+            entry = results[f.name]
+            if entry["verdict"] != "loose":
+                continue
+            bodies = build_witness(crate_dir, target, root, f, entry["counterexample"], log)
+            if sorted(bodies.values()) != ["accepted", "accepted"]:
+                entry.update(verdict="unknown", reason="build", why="Rattle couldn't verify both witness bodies")
+            if witness:
+                entry["witness"] = bodies
+        if clause is not None:
+            f, = checked
+            req, ens, _ = shapes[f.name]
+            report["proposal"] = check_proposal(target, f, clause, results[f.name], req, ens, run_all, run)
 
     report["functions"] = [results[f.name] for f in functions]
     return report
@@ -1612,7 +1638,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="check each pub function's contract")
     check.add_argument("crates", nargs="+", help="crate folders: from here, from Couplet's folder, from rattle/, or absolute")
-    check.add_argument("--no-witness", action="store_true", help="skip building witnesses for loose contracts")
+    check.add_argument("--no-witness", action="store_true", help="hide witness details in the report")
     check.add_argument("--private", action="store_true", help="include private functions and methods")
     check.add_argument("--no-fail", action="store_true", help="exit 0 for any verdict, still fail on errors or skipped crates")
     check.add_argument("--plain", action="store_true", help="plain verdict names: tight, loose, unknown...")

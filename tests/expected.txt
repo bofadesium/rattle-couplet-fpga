@@ -28,3 +28,8 @@ cases/slices size tight
 cases/slices prefix_size loose
 cases/slices same tight
 cases/slices shorter loose
+cases/slices up_to_three loose
+cases/slices less_than_two loose
+cases/slices marker_size loose
+cases/slices exact_size tight
+cases/slices long_prefix unknown

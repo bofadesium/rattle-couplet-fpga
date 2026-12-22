@@ -70,7 +70,7 @@ change Rattle or your crates. It checks a copy of each crate in `work/`.
 ./couplet check --private ...           # include private functions and methods
 ./couplet check --json ...              # machine-readable output
 ./couplet check --no-fail ...           # report verdicts without failing on them
-./couplet check --no-witness ...        # skip building the two bodies for a loose contract
+./couplet check --no-witness ...        # hide witness details in the report
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ```
@@ -97,7 +97,8 @@ COUPLET = "#e0a030"
 
 - **Results and parameters:** unsigned integers (`u8` to `u64`, `usize`), `bool`, and plain structs of those.
 - **Byte slices** can be parameters or results. For `&[u8]`, Couplet compares the bytes in order.
-  It tries small inputs and zero-filled slices. A uniqueness proof covers every length.
+  It uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.
+  A uniqueness proof covers every length.
 - **Where:** public functions at the top level of each module file, and methods that take `self` by value.
   Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
@@ -110,7 +111,7 @@ COUPLET = "#e0a030"
 | Verdict | Plain name | Meaning |
 |---|---|---|
 | WRITER'S BLOCK | impossible | Some allowed input has no result that meets the contract, or `requires` contradicts itself. |
-| COUPLET | loose | Two different results pass for one input. Couplet shows both results and reports which witness bodies Rattle verified. |
+| COUPLET | loose | Two different results pass for one input. Rattle verifies both witness bodies. |
 | REVISED | changed | You accepted this one as loose, and its contract has changed since. |
 | DRAFT | unknown | Couplet couldn't decide, and says why. Not a pass. |
 | FREE VERSE | accepted | Loose on purpose: you accepted it, with a reason. |
