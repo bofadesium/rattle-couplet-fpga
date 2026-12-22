@@ -27,11 +27,13 @@ for r in report["crates"]:
         if verdict == "unknown":
             if (crate, e["function"]) == ("cases/slices", "long_prefix"):
                 assert r["final_build"] == "passed" and e["reason"] == "undecided" and e["why"], e
+            elif crate == "cases/no_input":
+                assert r["final_build"] == "passed" and e["reason"] == "no_input" and e["allowed_input"] is None, e
             else:
                 assert e["reason"] == "unsupported" and e["why"], e
             continue
         assert r["final_build"] == "passed" and e["strategy"], e
-        assert e["contract"] and e["hash"].startswith("full-") and len(e["hash"]) == 21 and e["strategies"], e
+        assert e["contract"] and e["hash"].startswith("full2-") and len(e["hash"]) == 38 and e["strategies"], e
         if verdict == "loose":
             c = e["counterexample"]
             assert "inputs" in c and c["r"] != c["s"], e
@@ -48,6 +50,9 @@ for r in report["crates"]:
             if crate == "cases/sort2_weak":
                 assert set(c["r"]) == set(c["s"]) == {"lo", "hi"}, e
             assert sorted(e["witness"].values()) == ["accepted", "accepted"], e
+        if crate == "cases/no_input" and verdict == "tight":
+            at = e["allowed_input"]
+            assert at == {"five": {"x": 5}, "square_nine": {"x": 3}}.get(e["function"], at) and at, e
         if verdict == "impossible":
             assert e["why"], e
 want = {}

@@ -16,6 +16,8 @@ for crate in data["crates"]:
     for problem in ("error", "skipped"):
         if problem in crate:
             print(crate["crate"], crate[problem])
+    if crate.get("unread_public"):
+        print(crate["crate"], crate["unread_public"], "public functions not read")
     for fn in crate["functions"]:
         if fn["verdict"] not in ("tight", "accepted"):
             print(f"{crate['crate']}::{fn['function']}", fn["verdict"], fn.get("why", fn.get("counterexample", "")))
