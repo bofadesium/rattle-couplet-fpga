@@ -136,6 +136,18 @@ class Rounds(unittest.TestCase):
         broken = {"error": "bad path", "functions": []}
         self.assertEqual(c.exit_code([broken], no_fail=True), 2)
 
+    def test_cut_reason(self):
+        # AnTT trims long contracts. Trust the trimmed copy, and a change can hide in the part that's gone.
+        cuts = {"more than 65536 bytes are shown": "over 65536 bytes",
+                "the first 4096 of 20000 bytes are shown": "over 16384 bytes",
+                "[cut: the text would exceed the display's cap]": "display cap",
+                "\u2026[not reached]": "not reached",
+                "(unfolded": "contains (unfolded"}
+        for text, reason in cuts.items():
+            self.assertIn(reason, str(c.cut_reason(text)))
+        # A whole contract has nothing to answer for.
+        self.assertIsNone(c.cut_reason("result < 5"))
+
 
 class Strategies(unittest.TestCase):
     def test_level_and_leibniz(self):
