@@ -1,20 +1,23 @@
 # Lab 9 calculator
 
 A small calculator for the DE2-115 board: set the switches, press a button to store an entry, press
-again to read back the answer. It holds eight entries and does 6-bit math. Nothing here uses Rattle yet.
+again to read back the answer. It holds eight entries and does 6-bit math. Its ALU is compared with a
+reference that is proven right for every input.
 
 ```
 fpga/lab9/run.sh
 ```
 
-Needs Icarus Verilog and Yosys (tested on 12.0 and 0.33). It takes about a second and compares the
-results with `expected.txt`. A match means nothing changed. It doesn't mean the design is correct: the
-baseline includes the problems below.
+Needs Icarus Verilog and Yosys (tested on 12.0 and 0.33), and no Rattle. It takes about a second and
+compares the results with `expected.txt`. A match means nothing changed. It doesn't mean the design is
+correct: the baseline includes the problems below.
 
 | Folder | Contents |
 |---|---|
 | `rtl/`, `tb/` | Copies of the lab files, with Unix line endings and without two commented-out lines in `readWriteFSM.sv` |
 | `check/` | A check of the whole calculator, a check of the ALU, and a module that ends the lab testbench |
+| `spec/` | The ALU's contract, the proven reference, and the table of its answers |
+| `fixed/` | The ALU with its overflow light corrected |
 
 ## Results
 
@@ -22,8 +25,10 @@ baseline includes the problems below.
 |---|---|
 | The circuit Yosys builds from the source | All 8 lab entries and all 421 random entries read back right: A, B, the answer and its sign |
 | The source, simulated directly | 4 of 8 lab entries and 238 of 421 random entries read back right |
-| ALU answers | Right on all 32,768 inputs, which is every input it has |
-| ALU overflow light | Wrong on 2,048 subtractions and 4,096 comparisons |
+| ALU answers | Match the proven reference on all 32,768 inputs, which is every input it has |
+| ALU overflow light | Wrong on 2,048 subtractions, 4,096 comparisons and 2,048 unused codes |
+| The circuit Yosys builds from the ALU | The same as the source, right and wrong |
+| `fixed/lab9ALU.sv` | Matches the proven reference on every input, the light included |
 | The lab testbench | 0 of 8 pass, and no version of this design could pass it |
 
 ## What that means
@@ -34,8 +39,9 @@ read shows the entry after the one it should. Another simulator may order it the
 for all four assignments to `w_en` and `r_en` in the `write` and `read` states fixes the simulation.
 Yosys proves the control block is the same circuit either way.
 
-**Overflow uses the addition rule for every operation.** 2 - 5 lights it, and so does comparing two
-negative numbers. This version is right on every input:
+**Overflow uses the addition rule for every operation.** -32 - 1 shows 31 with the light off, and 1,023
+other subtractions are wrong in silence too. Another 1,024 are right and light it anyway, like 2 - 5. So
+does comparing two negative numbers. This version is right on every input:
 
 ```systemverilog
 assign overflow = (operation == 3'b000) ? (A[5] == B[5] && result[5] != A[5]) :
@@ -48,4 +54,41 @@ shows one. It also moves the switches before the last entry is stored.
 **Greater-than and less-than compare unsigned**, while the display treats values as signed. -1 > 5 comes
 out true. A and B also show without a minus sign. Both may be on purpose.
 
-None of this ran on a board. The reference is ordinary SystemVerilog, not a proof.
+## The proven reference
+
+A testbench assertion holds on the inputs you try. A contract is proved for all of them.
+`spec/src/Lib.antt` holds the ALU's contract, in AnTT, the language Rattle's contracts are written in:
+the result is the last six bits of the true answer, and the light is on exactly when the true answer
+doesn't fit. AnTT checked these proofs:
+
+| Theorem | What it says |
+|---|---|
+| `alu_right` | The reference keeps the contract for every operation, every A and every B |
+| `one_answer` | Only one answer keeps the contract. In Couplet's words it is a one-liner |
+| `light_tells` | On adds and subtracts, the light is off exactly when the result is the true answer |
+| `table_right` | Every word of `spec/alu_table.hex` keeps the contract for its switch setting |
+| `lab_answer_breaks_it` | 31 with the light off breaks the contract for -32 - 1. That is what `lab9ALU.sv` answers |
+| `two_answers` | A contract that never mentions the light lets that answer pass, and the right one too |
+
+The last one is why the light matters. Check only the result and this ALU looks perfect.
+
+To check the proofs again, build AnTT (17 minutes on 4 cores) and point the script at it:
+
+```
+cargo build --release -p antt -p antt-core      # in the antt folder of a Rattle checkout
+ANTT=/path/to/rattle/antt fpga/lab9/spec/check.sh
+```
+
+It takes about seven seconds. Both of AnTT's kernels have to accept the proofs, with no axioms. Three
+broken references have to be refused, one of them with the lab's overflow rule. The table has to come out
+the same.
+
+## What this doesn't show
+
+- The proofs are about the reference. The Verilog is compared with it in simulation, on every input.
+- The contract makes three choices the lab may not share: greater and less compare unsigned, the light
+  stays off for anything but add and subtract, and the unused codes answer 0.
+- Only the ALU has a contract. The memory, the buttons and the display don't.
+- Couplet itself hasn't run on this. That needs a full Rattle build.
+- AnTT is a research preview.
+- None of this ran on a board.

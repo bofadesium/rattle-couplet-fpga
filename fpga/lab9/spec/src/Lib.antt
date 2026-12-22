@@ -1,0 +1,278 @@
+-- What the lab 9 calculator's ALU has to answer, and a reference that always answers it.
+-- Part 1 is the promise and part 2 the circuit's logic. Read those. AnTT checks that they fit.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌, ◌<◌ as ◌<ₙ◌
+from native.Bool use eqb, leb, ltb
+from native.Decide use dec_lt, ℕ_discrete
+from native.Int use
+    division, linear, neg_of_nat, of_nat, ℤ, ≤_of_not-<, ◌%◌ as ◌%ᶻ◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use get_or
+from native.Nat use zero-add
+from std.Bool use Bool, beq, cond, false, false≢true, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ── 1. The contract
+
+data Op : Type 0 where
+  add subtract equal greater less a_is_zero unused : Op
+
+-- The six result bits, as a number from 0 to 63, and the overflow light.
+record Answer : Type 0 where
+  result : ℕ
+  overflow : Bool
+
+-- The number that six bits show on the display: 0 to 31, then -32 to -1.
+abbrev value : ℕ → ℤ
+value w = cond (ltb w 32) (of_nat w) (of_nat w - of_nat 64)
+
+-- v is the true sum or difference. The result is its last six bits.
+-- The light is on exactly when v doesn't fit, below -32 or above 31.
+record Shows (v : ℤ) (o : Answer) : Type 0 where
+  bits : of_nat o.result ≡ v %ᶻ of_nat 64
+  light : (o.overflow ≡ true) ↔ ((v < neg_of_nat 32) ⊎ (of_nat 31 < v))
+
+-- A yes or no question. Yes is 1, no is 0, and the light stays off.
+record Tells (P : Type 0) (o : Answer) : Type 0 where
+  if_so : P → o.result ≡ 1
+  if_not : ¬ P → o.result ≡ 0
+  dark : o.overflow ≡ false
+
+-- Greater and less compare the bits as 0 to 63, as lab9ALU.sv does.
+abbrev Contract : Op → ℕ → ℕ → Answer → Type 0
+Contract add a b o = Shows (value a + value b) o
+Contract subtract a b o = Shows (value a - value b) o
+Contract equal a b o = Tells (a ≡ b) o
+Contract greater a b o = Tells (b <ₙ a) o
+Contract less a b o = Tells (a <ₙ b) o
+Contract a_is_zero a b o = Tells (a ≡ 0) o
+Contract unused a b o = (o.result ≡ 0) × (o.overflow ≡ false)
+
+-- ── 2. The reference
+
+-- the top bit of six
+sign : ℕ → Bool
+sign w = leb 32 w
+
+bit : Bool → ℕ
+bit b = cond b 1 0
+
+-- The light needs only signs. Adding overflows when A and B agree and the result doesn't.
+-- Subtracting overflows when A and B differ and the result isn't A's sign.
+alu : Op → ℕ → ℕ → Answer
+alu add a b =
+    let r = (a +ₙ b) % 64 in
+    record { result = r; overflow = beq (sign a) (sign b) && not (beq (sign r) (sign a)) }
+alu subtract a b =
+    let r = (a +ₙ (64 -ₙ b)) % 64 in
+    record { result = r; overflow = not (beq (sign a) (sign b)) && not (beq (sign r) (sign a)) }
+alu equal a b = record { result = bit (eqb a b); overflow = false }
+alu greater a b = record { result = bit (ltb b a); overflow = false }
+alu less a b = record { result = bit (ltb a b); overflow = false }
+alu a_is_zero a b = record { result = bit (eqb a 0); overflow = false }
+alu unused a b = record { result = 0; overflow = false }
+
+-- ── 3. The proofs
+
+abbrev Cases : ℕ → Type 0
+Cases w =
+    ((w <ₙ 32) × (sign w ≡ false) × (value w ≡ of_nat w))
+    ⊎ ((31 <ₙ w) × (sign w ≡ true) × (value w ≡ of_nat w - of_nat 64))
+
+cases : (w : ℕ) → Cases w
+unfolding sign
+cases w = grind_qf
+
+abbrev Light : Bool → ℤ → Type 0
+Light on v = (on ≡ true) ↔ ((v < neg_of_nat 32) ⊎ (of_nat 31 < v))
+
+is_off : {v : ℤ} → neg_of_nat 32 ≤ v → v ≤ of_nat 31 → Light false v
+is_off low high = (λ e. absurd (false≢true e), λ out. absurd (omega (linear, out)))
+
+is_on : {v : ℤ} → (v < neg_of_nat 32) ⊎ (of_nat 31 < v) → Light true v
+is_on out = (λ _. out, λ _. refl)
+
+add_light : (a b r : ℕ)
+    → a <ₙ 64
+    → b <ₙ 64
+    → r ≡ (a +ₙ b) % 64
+    → Cases a
+    → Cases b
+    → Cases r
+    → Light (beq (sign a) (sign b) && not (beq (sign r) (sign a))) (value a + value b)
+add_light a b r ha hb hr (inl p) (inl q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+add_light a b r ha hb hr (inl p) (inl q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inr (omega linear)))
+add_light a b r ha hb hr (inl p) (inr q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+add_light a b r ha hb hr (inr p) (inl q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+add_light a b r ha hb hr (inr p) (inr q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inl (omega linear)))
+add_light a b r ha hb hr (inr p) (inr q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+
+subtract_light : (a b r : ℕ)
+    → a <ₙ 64
+    → b <ₙ 64
+    → r ≡ (a +ₙ (64 -ₙ b)) % 64
+    → Cases a
+    → Cases b
+    → Cases r
+    → Light (not (beq (sign a) (sign b)) && not (beq (sign r) (sign a))) (value a - value b)
+subtract_light a b r ha hb hr (inl p) (inl q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+subtract_light a b r ha hb hr (inl p) (inr q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+subtract_light a b r ha hb hr (inl p) (inr q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inr (omega linear)))
+subtract_light a b r ha hb hr (inr p) (inl q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inl (omega linear)))
+subtract_light a b r ha hb hr (inr p) (inl q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+subtract_light a b r ha hb hr (inr p) (inr q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+
+-- The reference keeps the contract, for every operation and all six-bit A and B.
+alu_right : (op : Op) (a b : ℕ) → a <ₙ 64 → b <ₙ 64 → Contract op a b (alu op a b)
+unfolding alu bit
+alu_right add a b ha hb = record {
+  bits = omega (linear, division, cases a, cases b);
+  light = add_light a b _ ha hb refl (cases a) (cases b) (cases _);
+}
+alu_right subtract a b ha hb = record {
+  bits = omega (linear, division, cases a, cases b);
+  light = subtract_light a b _ ha hb refl (cases a) (cases b) (cases _);
+}
+alu_right equal a b ha hb = grind_qf
+alu_right greater a b ha hb = grind_qf
+alu_right less a b ha hb = grind_qf
+alu_right a_is_zero a b ha hb = grind_qf
+alu_right unused a b ha hb = (refl, refl)
+
+same : {o₁ o₂ : Answer} → o₁.result ≡ o₂.result → o₁.overflow ≡ o₂.overflow → o₁ ≡ o₂
+same p q = λ i. record { result = p i; overflow = q i }
+
+one_sum : (v : ℤ) (o₁ o₂ : Answer) → Shows v o₁ → Shows v o₂ → o₁ ≡ o₂
+one_sum v o₁ o₂ h₁ h₂ = same (omega (linear, h₁.bits, h₂.bits)) (grind_qf only (h₁.light, h₂.light))
+
+one_test : {P : Type 0} → Dec P → (o₁ o₂ : Answer) → Tells P o₁ → Tells P o₂ → o₁ ≡ o₂
+one_test (yes p) o₁ o₂ h₁ h₂ = same (h₁.if_so p ∙ sym (h₂.if_so p)) (h₁.dark ∙ sym h₂.dark)
+one_test (no n) o₁ o₂ h₁ h₂ = same (h₁.if_not n ∙ sym (h₂.if_not n)) (h₁.dark ∙ sym h₂.dark)
+
+-- The contract is tight: two answers that both keep it are the same answer.
+one_answer :
+    (op : Op) (a b : ℕ) (o₁ o₂ : Answer) → Contract op a b o₁ → Contract op a b o₂ → o₁ ≡ o₂
+one_answer add a b = λ o₁ o₂. one_sum _ o₁ o₂
+one_answer subtract a b = λ o₁ o₂. one_sum _ o₁ o₂
+one_answer equal a b = one_test (ℕ_discrete a b)
+one_answer greater a b = one_test (dec_lt b a)
+one_answer less a b = one_test (dec_lt a b)
+one_answer a_is_zero a b = one_test (ℕ_discrete a 0)
+one_answer unused a b = λ o₁ o₂ h₁ h₂. same (h₁.0 ∙ sym h₂.0) (h₁.1 ∙ sym h₂.1)
+
+-- With the contract kept, the light is off exactly when the display shows the true answer.
+light_tells : (v : ℤ) (o : Answer) → Shows v o → (o.overflow ≡ false) ↔ (value o.result ≡ v)
+light_tells v o h = (shown, off o.overflow refl)
+  where
+    shown : o.overflow ≡ false → value o.result ≡ v
+    shown e =
+        let low : neg_of_nat 32 ≤ v = ≤_of_not-< λ l. false≢true (sym e ∙ h.light.1 (inl l)) in
+        let high : v ≤ of_nat 31 = ≤_of_not-< λ l. false≢true (sym e ∙ h.light.1 (inr l)) in
+        omega (linear, division, h.bits, cases o.result)
+
+    off : (b : Bool) → o.overflow ≡ b → value o.result ≡ v → b ≡ false
+    off false e p = refl
+    off true e p = absurd (omega (linear, division, h.light.0 e, h.bits, cases o.result))
+
+-- ── 4. The lab's ALU on -32 - 1
+
+-- lab9ALU.sv answers 31 with the light off. The true answer is -33, which doesn't fit,
+-- so this breaks the contract.
+lab_answer : Answer
+lab_answer = record { result = 31; overflow = false }
+
+lab_answer_breaks_it : ¬ Contract subtract 32 1 lab_answer
+unfolding lab_answer
+lab_answer_breaks_it h = false≢true (h.light.1 (inl (omega linear)))
+
+-- A contract that is silent about the light is loose. It lets this answer pass, and the right one too.
+Silent : ℤ → Answer → Type 0
+Silent v o = of_nat o.result ≡ v %ᶻ of_nat 64
+
+two_answers :
+    Silent (value 32 - value 1) lab_answer
+    × Silent (value 32 - value 1) (alu subtract 32 1)
+    × (lab_answer ≢ alu subtract 32 1)
+unfolding Silent lab_answer alu sign
+two_answers =
+    (omega (linear, division), omega (linear, division), λ e. false≢true (ap (λ o. o.overflow) e))
+
+-- ── 5. The table that check/ALU_CHECK.sv reads
+
+-- the three operation switches, as a number from 0 to 7
+op_of : ℕ → Op
+op_of c = cond (eqb c 0) add (
+    cond (eqb c 1) subtract (
+      cond (eqb c 4) equal
+        (cond (eqb c 5) greater (cond (eqb c 6) less (cond (eqb c 7) a_is_zero unused)))))
+
+-- the answer for all fifteen switches as one number: the operation, then A, then B
+answer_at : ℕ → Answer
+answer_at i = alu (op_of (i / 4096)) (i / 64 % 64) (i % 64)
+
+-- one table word: the light, then the six result bits
+pack : Answer → ℕ
+pack o = bit o.overflow * 64 +ₙ o.result
+
+-- how ALU_CHECK.sv takes a word apart
+unpack : ℕ → Answer
+unpack w = record { result = w % 64; overflow = eqb (w / 64) 1 }
+
+-- n words, from switch setting i on
+words : ℕ → ℕ → List ℕ
+words zero i = []
+words (suc n) i = pack (answer_at i) ∷ words n (suc i)
+
+table : List ℕ
+table = words 32768 0
+
+six_bits : (op : Op) (a b : ℕ) → (alu op a b).result <ₙ 64
+unfolding alu bit
+six_bits add a b = omega
+six_bits subtract a b = omega
+six_bits equal a b = grind_qf
+six_bits greater a b = grind_qf
+six_bits less a b = grind_qf
+six_bits a_is_zero a b = grind_qf
+six_bits unused a b = omega
+
+unpack-pack : (o : Answer) → o.result <ₙ 64 → unpack (pack o) ≡ o
+unfolding unpack pack bit
+unpack-pack o h = same omega (light o.overflow)
+  where
+    light : (b : Bool) → eqb ((cond b 1 0 * 64 +ₙ o.result) / 64) 1 ≡ b
+    light true = grind
+    light false = grind
+
+word_at : (n i k : ℕ) → k <ₙ n → get_or (words n i) k 0 ≡ pack (answer_at (i +ₙ k))
+unfolding words
+word_at zero i k h = absurd omega
+word_at (suc n) i zero h = ap (λ j. pack (answer_at j)) omega
+word_at (suc n) i (suc k) h = word_at n (suc i) k omega ∙ ap (λ j. pack (answer_at j)) omega
+
+entry_right : (n i : ℕ)
+    → i <ₙ n
+    → Contract (op_of (i / 4096)) (i / 64 % 64) (i % 64) (unpack (get_or (words n 0) i 0))
+unfolding answer_at
+entry_right n i h =
+    rw (word_at n 0 i h, zero-add, unpack-pack (answer_at i) (six_bits _ _ _))
+      (alu_right _ _ _ omega omega)
+
+-- Every word of the table keeps the contract for its switch setting.
+table_right : (i : ℕ)
+    → i <ₙ 32768
+    → Contract (op_of (i / 4096)) (i / 64 % 64) (i % 64) (unpack (get_or table i 0))
+unfolding table
+table_right = entry_right 32768

@@ -1,6 +1,13 @@
 lab_testbench pass=0 fail=8
 alu cases=32768 result=0 overflow_add=0 overflow_sub=2048 overflow_compare=4096 overflow_unused_ops=2048
+alu subtract_light_off_but_wrong=1024 subtract_light_on_but_right=1024
 alu greater_than_differs_if_signed=2048
+alu_circuit cases=32768 result=0 overflow_add=0 overflow_sub=2048 overflow_compare=4096 overflow_unused_ops=2048
+alu_circuit subtract_light_off_but_wrong=1024 subtract_light_on_but_right=1024
+alu_circuit greater_than_differs_if_signed=2048
+alu_fixed cases=32768 result=0 overflow_add=0 overflow_sub=0 overflow_compare=0 overflow_unused_ops=0
+alu_fixed subtract_light_off_but_wrong=0 subtract_light_on_but_right=0
+alu_fixed greater_than_differs_if_signed=2048
 source lab_entries right=4 wrong=4 flag_errors=0
 source random_entries right=238 wrong=183 flag_errors=0
 circuit lab_entries right=8 wrong=0 flag_errors=0

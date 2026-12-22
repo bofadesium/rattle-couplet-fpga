@@ -34,13 +34,22 @@ circuit() {
 	simulate circuit CALCULATOR_CHECK "$out/circuit.v" check/CALCULATOR_CHECK.sv
 }
 
+alu_circuit() {
+	if ! yosys -q -p "read_verilog -sv rtl/lab9ALU.sv; synth -top lab9ALU; write_verilog -noattr $out/alu_circuit.v" >"$out/alu_circuit.build.log" 2>&1; then
+		echo "alu_circuit does not synthesize" >"$out/alu_circuit.result"; return
+	fi
+	simulate alu_circuit ALU_CHECK "$out/alu_circuit.v" check/ALU_CHECK.sv
+}
+
 lab_testbench &
 simulate alu ALU_CHECK rtl/lab9ALU.sv check/ALU_CHECK.sv &
+simulate alu_fixed ALU_CHECK fixed/lab9ALU.sv check/ALU_CHECK.sv &
+alu_circuit &
 simulate source CALCULATOR_CHECK rtl/*.sv check/CALCULATOR_CHECK.sv &
 circuit &
 wait
 
-cat "$out"/{lab_testbench,alu,source,circuit}.result | tee "$out/actual.txt"
+cat "$out"/{lab_testbench,alu,alu_circuit,alu_fixed,source,circuit}.result | tee "$out/actual.txt"
 if diff -u expected.txt "$out/actual.txt"; then
 	echo "Matches the recorded baseline."
 else
