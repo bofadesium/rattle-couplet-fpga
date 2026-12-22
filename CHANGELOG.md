@@ -20,6 +20,11 @@ ONE-LINERs that were wrong before:
 - A function only the test build has, or one inside an AnTT comment. Now Rattle checks each signature too.
 - A `requires` no input can meet. Now a ONE-LINER with a `requires` needs one input AnTT confirms is allowed.
   Without one it is a DRAFT.
+- A contract that reads its own source text (`include_str!`) or path (`file!()`), directly or through a macro
+  from another crate. Couplet's copy changes both, so ONE-LINER could be wrong. Now a crate is DRAFT if it, or
+  a non-library dependency, has the word `file` or `include_str` anywhere but a comment on its
+  own line. That is stricter than needed: a variable called `file` counts too. It is DRAFT too when Couplet
+  can't tell what the crate is made of, say because a dependency has a build rule of its own.
 - A `spec` clause, or one about memory or IO, beside a plain `ensures`. Those are DRAFT now.
 
 Note, 2026-12-22: that last one changes a published verdict. `clauses::quiet` was ONE-LINER since 0.1.0 and is DRAFT now,
@@ -32,11 +37,17 @@ The ledger:
 - Any edit in `src/` shows REVISED too, even inside a function body. The line says when the contract's own text
   is the same.
 - Entries saved by an older Couplet show REVISED until you accept them again.
+- An entry without a reason, or a broken attempts file, gives one plain line and exit 2, not a traceback.
 
 Crates from other people:
 - Couplet stops on a build file with more than one target, hand-set sources, unproved modules or axioms, or
   anything but plain values. It stops on links that leave the crate, except to Rattle's own `third_party`.
 - `check` now exits 2 when a public function goes unread, and prints how many. A gate that passed before can fail.
+- `#[path]` can load a module from any file. Couplet could exit 0 with a public function unread, or say ONE-LINER
+  for a loose contract. Now it says it can't follow that and exits 2, also with `--no-fail`. It does the same
+  when `src/` has a file that isn't `.rt` or `.rs` and the source has the word `path`.
+- A module file that is a link to another module file in the crate was left out without a word. Now it's read
+  like any other.
 
 Reading failed builds, from [pull request 3](https://github.com/notrabbits/rattle-couplet/pull/3):
 - An error that Rattle reports twice, once for the crate and once for its tests, counts as one.

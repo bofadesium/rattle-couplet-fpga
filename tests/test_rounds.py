@@ -1075,6 +1075,138 @@ class Strangers(unittest.TestCase):
             arena.symlink_to(real)
             self.assertIsNone(c.bad_link(root / "library/arena"))
 
+    def asks(self, files):
+        """What asks_where says about the crate `x` in a checkout with these files."""
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder)):
+            for name, text in files.items():
+                (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / name).write_text(text)
+            return c.asks_where(Path(folder) / "x")
+
+    def test_a_crate_that_asks_where_it_is(self):
+        # Couplet's copy has another path and a longer source. A contract that can see either isn't the same contract.
+        own = {"x/BUILD.bazel": build_file("rattle_library", "x")}
+        for text in ('const N: usize = file!().len();', 'const N: usize = include_str!("lib.rt").len();',
+                     'const N: usize = file /* a */ !().len();', 'use core::file as place;', 'call!(file !);',
+                     '// a " */ file!()', '/*\n// */ const N: usize = file!().len();', 'const X: &str = "\n// "; at(file!());',
+                     # `//` is no comment in a contract, so this one ends in the middle of the line.
+                     'fn f() ensures {\n  P {-\n  // -} } {} const N: usize = file!().len();'):
+            with self.subTest(text=text):
+                self.assertIn("src/lib.rt", self.asks({**own, "x/src/lib.rt": text}))
+        for text in ("// this file is fine", "fn profile() {}", "const N: u32 = line!();"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.asks({**own, "x/src/lib.rt": text}))
+
+    def test_a_crate_below_can_ask_too(self):
+        # `below::here!()` writes `file!()` into the crate that calls it.
+        def build(name, deps):
+            return f'load("//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "{name}", deps = {deps})\n'
+        here = "macro_rules! here { () => { file!() }; }"
+        files = {"x/BUILD.bazel": build("x", '["//library/std", "//a/b"]'), "x/src/lib.rt": "",
+                 "a/b/BUILD.bazel": build("b", '["//c:pick"]'), "a/b/src/lib.rt": "",
+                 "c/BUILD.bazel": 'alias(name = "pick", actual = select({":wide": "//d", "//conditions:default": "//e"}))\n',
+                 "d/BUILD.bazel": build("d", "[]"), "d/src/lib.rt": "", "e/BUILD.bazel": build("e", "[]"), "e/src/lib.rt": ""}
+        self.assertIsNone(self.asks(files))
+        for place in ("a/b", "d", "e"):
+            with self.subTest(place=place):
+                self.assertIn(f"//{place} may use `file!`", self.asks({**files, f"{place}/src/m.rs": here}))
+        # What Couplet can't follow might ask, so it counts as if it does.
+        for name, text in (("x/BUILD.bazel", build("x", '["@other//:lib"]')), ("a/b/BUILD.bazel", build("b", "DEPS")),
+                           ("a/b/BUILD.bazel", ""), ("d/BUILD.bazel", build("d", '[], srcs = ["y.rt"]')),
+                           # A rule or an alias of the build file's own can pick files outside src/.
+                           ("d/BUILD.bazel", '# "//bazel:rules.bzl"\nload(":w.bzl", "rattle_library")\nrattle_library(name = "d")\n'),
+                           ("d/BUILD.bazel", '# "//bazel:rules.bzl"\nload(":w.bzl", rattle_library = "x")\nrattle_library(name = "d")\n'),
+                           ("d/BUILD.bazel", build("d", "[]") + "rattle_library = other\n"),
+                           ("c/BUILD.bazel", 'load(":w.bzl", "alias")\nalias(name = "pick", actual = "//d")\n'),
+                           ("e/src/m.rs", '#[path = "y.txt"]\nmod y;')):
+            with self.subTest(name=name, text=text):
+                self.assertIn("Couplet can't", self.asks({**files, name: text}))
+
+    def test_a_path_attribute_stops_the_crate(self):
+        # It loads any file in src/. Couplet would never open `real.txt`, and its functions would go missing in silence.
+        for text in ('#[path = "real.txt"]\npub mod b;', '#[cfg_attr(unix, path = "real.txt")]\npub mod b;',
+                     'macro_rules! m { ($a:ident, $f:literal) => { #[$a = $f] pub mod b; }; }'):
+            with self.subTest(text=text):
+                self.assertTrue(c.loads_by_path(text))
+        for text in ('// #[path = "real.txt"]', "fn f() { let path = [1]; }", '#[doc = "path = x"]\nfn f() {}'):
+            with self.subTest(text=text):
+                self.assertFalse(c.loads_by_path(text))
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()):
+            crate = Path(folder).resolve() / "x"
+            (crate / "src").mkdir(parents=True)
+            (crate / "BUILD.bazel").write_text(build_file("rattle_library", "x"))
+            (crate / "src/lib.rt").write_text("pub mod a;\n")
+            (crate / "src/a.rs").write_text('#[path = "real.txt"]\npub mod b;\n')
+            (crate / "src/real.txt").write_text("pub fn anything(x: u8) -> u8 { x }\n")
+            report = c.check_crate(crate, log=lambda _: None)
+        self.assertIn("src/a.rs uses #[path]", report["error"])
+        self.assertEqual(c.exit_code([report], no_fail=True), 2)
+
+    def test_a_file_that_only_a_path_attribute_can_load(self):
+        # Rattle drops a line like `#! "`, so its quote opens no string. And a macro can put `#[path]` together from
+        # pieces. So another file in src/ and the word `path` are enough to stop.
+        self.assertTrue(c.loads_by_path('#! "\n#[path = "hidden.txt"] pub mod hidden; // "'))
+        with self.assertRaises(ValueError):
+            c.strip_comments('#! "\npub fn f() {} // "')
+        with self.assertRaises(ValueError):
+            c.strip_comments('\ufeff#! "\npub fn f() {} // "')
+        c.strip_comments('#![no_std]\n#! [allow(x)]')
+        macro = 'macro_rules! load { ($m:meta $($rest:tt)*) => { #[$m] $($rest)* }; }'
+        call = 'below::load!(path = "hidden.txt" pub mod hidden;);'
+        own = {"x/BUILD.bazel": build_file("rattle_library", "x")}
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()):
+            crate = Path(folder).resolve() / "x"
+            (crate / "src").mkdir(parents=True)
+            (crate / "BUILD.bazel").write_text(own["x/BUILD.bazel"])
+            (crate / "src/lib.rt").write_text(call)
+            self.assertIsNone(c.unfollowed(crate))
+            (crate / "src/LICENSE").write_text("a file")
+            self.assertIn("src/LICENSE", c.unfollowed(crate))
+            self.assertEqual(c.exit_code([c.check_crate(crate, log=lambda _: None)], no_fail=True), 2)
+            (crate / "src/lib.rt").write_text("pub mod a;\n")
+            self.assertIsNone(c.unfollowed(crate))
+        # The word can be in a crate below, and the file in this one.
+        below = {"x/BUILD.bazel": 'load("//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "x", deps = ["//d"])\n',
+                 "x/src/lib.rt": "d::load!();", "d/BUILD.bazel": build_file("rattle_library", "d"), "d/src/lib.rt": macro}
+        self.assertIsNone(self.asks({**below, "x/src/hidden.txt": ""}))
+        self.assertIsNone(self.asks({**below, "d/src/lib.rt": macro + " // path"}))
+        self.assertIn("Couplet can't", self.asks({**below, "x/src/hidden.txt": "", "d/src/lib.rt": macro + " // path"}))
+        # A crate above can't make this one load a file.
+        self.assertIsNone(self.asks({**below, "x/src/lib.rt": "let path = 1;", "d/src/LICENSE": ""}))
+
+    def test_a_linked_module_is_read_too(self):
+        # `b` is a link to `a`, but `b::f` is a function of its own. It has to be listed, or counted.
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder)
+            (crate / "src").mkdir()
+            (crate / "src/lib.rt").write_text("pub mod a;\npub mod b;\n")
+            (crate / "src/a.rt").write_text("pub fn f(x: u8) -> u8 ensures { result ≡ x } { x }\n")
+            (crate / "src/b.rt").symlink_to("a.rt")
+            functions = c.read_crate(crate, crate / "src/lib.rt")
+            self.assertEqual([f.name for f in functions], ["a::f", "b::f"])
+            self.assertEqual(c.unread_public(crate, functions), 0)
+            self.assertEqual(c.unread_public(crate, functions[:1]), 1)
+
+    def test_a_broken_ledger_or_attempts_file_is_one_line(self):
+        fn, = c.read_functions("pub fn id(x: u8) -> u8 ensures { true } { x }")
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ATTEMPTS", Path(folder)), \
+                patch.object(c, "LEDGER", Path(folder) / "ledger.json"):
+            for text in ('{"x:f": {"hash": "full2-0"}}', '{"x:f": 1}', "[]"):
+                c.LEDGER.write_text(text)
+                with self.subTest(text=text), self.assertRaisesRegex(c.CoupletError, "^couplet: .*ledger.json.*$"):
+                    c.load_ledger()
+            path = Path(folder) / c.re.sub(r"\W", "_", str(c.module_path(c.HERE / "cases/bigger_fixed"))) / "id.toml"
+            path.parent.mkdir()
+            for text in ("[[attempt]\n", "attempt = 1", "attempt = [1]", '[[attempt]]\nkind = "counterexample"\n',
+                         "[[attempt]]\nkind = 'counterexample'\ninputs = {x = 1}\nr = 'a word'\ns = 2\n", "[[attempt]]\nnote = 1\n"):
+                path.write_text(text)
+                with self.subTest(text=text):
+                    try:
+                        refused, = c.load_attempts(c.HERE / "cases/bigger_fixed", fn)
+                        self.assertTrue(refused["refused_before_build"])
+                    except c.CoupletError as error:
+                        self.assertRegex(str(error), "^couplet: .*id.toml.*$")
+
     def test_public_functions_are_counted_anywhere(self):
         source = """pub fn a() {} fn b() {} pub(crate) fn c() {}
 // pub fn no() {}
