@@ -148,6 +148,17 @@ class Rounds(unittest.TestCase):
         # A whole contract has nothing to answer for.
         self.assertIsNone(c.cut_reason("result < 5"))
 
+    def test_unknown_reason(self):
+        # DRAFT means Couplet doesn't know. The least it can do is say why, and get the reason right.
+        f = c.Function("f", [], "u8", "", True, True, 0)
+        reasons = {"step limit reached": "a tactic hit its step limit",
+                   "x < 5 does not follow": "omega found no proof",
+                   "wrong type": "AnTT refused the lemma: wrong type"}
+        for error, reason in reasons.items():
+            failed = {("unique", "f"): [error]}
+            self.assertIn(reason, c.unknown_reason(failed, f))
+        self.assertEqual(c.unknown_reason({}, f), "no strategy applied")
+
 
 class Strategies(unittest.TestCase):
     def test_level_and_leibniz(self):
