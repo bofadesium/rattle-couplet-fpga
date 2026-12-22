@@ -1,7 +1,22 @@
-# 20 contracts an AI wrote
+# Contracts an AI wrote
 
-When an AI writes the contracts, how many come back loose when they shouldn't? Over four runs: none.
-Runs 1 and 2 are below; runs 3 and 4, where the descriptions list properties, are at the end.
+When an AI writes the contracts, how many come back loose when the description pins one answer?
+Over six runs, 20 small functions each: none of the ones Couplet could settle.
+
+| Run | Writer | What it saw | Pinned | Open |
+|---|---|---|---|---|
+| 1 | Claude Sonnet 5.5 | signatures and bodies | 20 ONE-LINER | |
+| 2 | Claude Sonnet 5.5 | signatures and one-line descriptions | 20 ONE-LINER | |
+| 3 | Claude Sonnet 5.5 | descriptions that list properties | 10 ONE-LINER | 10 COUPLET |
+| 4 | Claude Sonnet 5.5 | the same, two or more conditions each | 10 ONE-LINER | 10 COUPLET |
+| [5](run5/README.md) | Codex (gpt-6.3-astra) | the same kind, on slices and structs, three answers per function | 30 ONE-LINER | 27 COUPLET, 3 didn't build |
+| [6](run6/README.md) | Claude Sonnet 5.5 | run 5's prompts, three answers per function | 24 ONE-LINER, 2 DRAFT, 4 unusable | 27 COUPLET, 2 DRAFT, 1 unusable |
+
+Pinned means the description allows one answer. Open means it allows more than one, so COUPLET is the
+verdict to expect there. Runs 1 to 4 are below in full. Runs 5 and 6 have a short section at the end and a
+page each.
+
+## Run 1: with the bodies
 
 | Verdict | Count |
 |---|---|
@@ -56,7 +71,7 @@ Runs 1 and 2 are below; runs 3 and 4, where the descriptions list properties, ar
 - The writer saw the bodies, and mostly wrote them down: 17 contracts are `result ≡ formula`, 2 pin every
   field, and 1 (`round_down_even`) pins the result with bounds. A contract like that is tight by design.
 - Without the bodies (below), the result is the same.
-- One model, two runs, 20 small functions. It says nothing about larger code.
+- One model, 20 small functions, one answer each. It says nothing about larger code.
 
 ## Run 2: without the bodies
 
@@ -218,9 +233,26 @@ you get the open twin, word for word.
 What this shows: with more to keep track of, this writer still kept every word that pins the answer.
 What it doesn't show: larger functions, other models, or a second sample.
 
-## What Couplet can't decide yet
+## Run 5: slices and structs
 
-zlib's `same_run` (`examples/zlib/blocks/src/header.rt`) promises a run of equal lengths, but not that it
-is the longest. Couplet doesn't flag it, for two reasons. It skips private functions, and `same_run` isn't
-`pub`. Made `pub` in a copy, it comes out DRAFT: the two results need `take` and `replicate` worked out on
-a list, and Couplet can't do that yet.
+20 functions on byte slices and two-field structs, with Codex as the writer and three answers for each, 60
+in all. All 30 pinned answers are ONE-LINER and 27 of the 30 open ones are COUPLET. The other three are
+`some_byte`, whose contracts don't build, so that function is untested. The 60 answers hold 23 distinct
+contracts. [Everything in run5](run5/README.md).
+
+## Run 6: the same prompts, another writer
+
+Run 5's 20 prompts, sent to Claude Sonnet 5.5, three answers each. Couplet settles 51 of the 60: 24 pinned
+ones are ONE-LINER and 27 open ones are COUPLET. Five answers hold more than one JSON object and get no
+crate. Four are DRAFT: two `some_byte` answers with no `ensures`, and two `divide` answers with no proof
+and no confirmed pair.
+
+Four usable answers miss their description, and two of those are COUPLET. Couplet counts the answers a
+contract allows. It doesn't say they are the right ones. [Everything in run6](run6/README.md).
+
+## What was open after run 4
+
+After run 4, zlib's `same_run` (`examples/zlib/blocks/src/header.rt`) was out of reach: Couplet skipped
+private functions and couldn't compare two results through `take` and `replicate`. With `--private` and byte
+slices it reads `same_run` and calls it COUPLET: for one zero at the start of `[0]`, both 0 and 1 pass. The
+[PR 1060 check](../pr1060/README.md) shows the same function as a ONE-LINER under a stronger contract.

@@ -44,7 +44,7 @@ check "FREE VERSE exits 0" test "$?" -eq 0
 check "accepted shows FREE VERSE" grep -q "FREE VERSE" $tmp/accepted.txt
 python3 -c "
 import json; p = '$COUPLET_LEDGER'; d = json.load(open(p))
-for v in d.values(): v['hash'] = 'full-0000000000000000'
+for v in d.values(): v['hash'] = 'full2-0000000000000000'
 json.dump(d, open(p, 'w'))"
 run > $tmp/changed.txt
 check "REVISED exits 1" test "$?" -eq 1
@@ -55,7 +55,7 @@ for v in d.values(): v['hash'] = '0123456789abcdef'
 json.dump(d, open(p, 'w'))"
 run > $tmp/oldfmt.txt
 check "old-format hash exits 1" test "$?" -eq 1
-check "old-format hash shows REVISED and says to accept again" bash -c "grep -q 'REVISED' '$tmp/oldfmt.txt' && grep -q 'before Couplet hashed the full contract' '$tmp/oldfmt.txt' && grep -q 'couplet accept bigger --reason' '$tmp/oldfmt.txt'"
+check "old-format hash shows REVISED and says to accept again" bash -c "grep -q 'REVISED' '$tmp/oldfmt.txt' && grep -q 'hashed less' '$tmp/oldfmt.txt' && grep -q 'couplet accept bigger --reason' '$tmp/oldfmt.txt'"
 # Mistakes give one plain line, never a traceback.
 one_line() {  # one_line NEEDLE ARGS...: couplet ARGS fails with a single line holding NEEDLE
   local needle=$1; shift
@@ -179,7 +179,7 @@ check "ledger entry without keep still gives FREE VERSE" bash -c "grep -q 'FREE 
 
 python3 -c "
 import json; p = '$keep_ledger'; d = json.load(open(p))
-for v in d.values(): v['keep'] = 'min result most'; v['hash'] = 'full-0000000000000000'
+for v in d.values(): v['keep'] = 'min result most'; v['hash'] = 'full2-0000000000000000'
 json.dump(d, open(p, 'w'))"
 COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness cases/keep_match > "$tmp/keep_rev.txt" 2>/dev/null
 check "changed hash with keep exits 1" test "$?" -eq 1
@@ -208,7 +208,7 @@ check "hidden_contract unchanged shows FREE VERSE" grep -q 'FREE VERSE' "$tmp/hi
 check "hidden_contract ledger contract has no ellipsis" python3 -c "
 import json; d = json.load(open('$hidden_ledger'))
 v, = d.values()
-assert v['hash'].startswith('full-') and len(v['hash']) == 21
+assert v['hash'].startswith('full2-') and len(v['hash']) == 38
 assert '…' not in v['contract']"
 check "hidden_contract edit changed src/lib.rt" python3 -c "
 from pathlib import Path
@@ -245,7 +245,7 @@ check "long_contract ledger contracts have no ellipsis" python3 -c "
 import json; d = json.load(open('$spec_ledger'))
 assert len(d) == 2
 for v in d.values():
-    assert v['hash'].startswith('full-') and len(v['hash']) == 21
+    assert v['hash'].startswith('full2-') and len(v['hash']) == 38
     assert '…' not in v['contract']"
 check "long_contract edit changed specs/Lib.antt" python3 -c "
 from pathlib import Path
@@ -348,7 +348,7 @@ check "long_slice ledger drops note and backticks" python3 -c "
 import json
 d = json.load(open('$slice_ledger'))
 v, = d.values()
-assert v['hash'].startswith('full-') and len(v['hash']) == 21, v['hash']
+assert v['hash'].startswith('full2-') and len(v['hash']) == 38, v['hash']
 assert len(v['contract']) > 4096, len(v['contract'])
 assert 'computes no further' not in v['contract']
 assert chr(96) not in v['contract']
@@ -370,6 +370,286 @@ COUPLET_LEDGER="$slice_ledger" ./couplet check --no-witness "$slice_copy" > "$tm
 check "long_slice spec change exits 1" test "$?" -eq 1
 check "long_slice spec change shows REVISED" grep -q 'REVISED' "$tmp/slice_rev.txt"
 rm -rf "$slice_copy"
+
+# decoy_module selects no functions (the decoy src/a.rt is ignored).
+./couplet check --no-witness --json cases/decoy_module > "$tmp/decoy_mod.json" 2>/dev/null
+check "decoy_module exits 0 or 2 for unread functions" test "$?" -eq "$(python3 -c "import json; print(2 * bool(json.load(open('$tmp/decoy_mod.json'))['crates'][0]['unread_public']))")"
+check "decoy_module selects no functions" python3 -c "
+import json
+crate, = json.load(open('$tmp/decoy_mod.json'))['crates']
+assert crate['functions'] == [], crate"
+
+# A crate whose real root is a .rs file stops with one clear line.
+rs_crate=work/rs_root_copy
+rm -rf "$rs_crate"
+mkdir -p "$rs_crate/src"
+printf 'load("//bazel:rules.bzl", "rattle_binary")\nrattle_binary(name = "rs_root_copy")\n' > "$rs_crate/BUILD.bazel"
+printf 'pub fn f(x: u8) -> u8 ensures { result ≡ x } { x }\n' > "$rs_crate/src/lib.rt"
+printf 'fn main() {}\n' > "$rs_crate/src/main.rs"
+check "a .rs root is refused with one line" one_line "is a .rs file" check "$rs_crate"
+rm -rf "$rs_crate"
+
+# Real AnTT check: dropping field b from couplet-fields-once_tight-P5 must make AnTT report missing field(s) and yield DRAFT.
+check "AnTT catches a missing struct field" python3 -c "
+import couplet
+orig = couplet.fields_lemma
+def drop_b(name):
+    text = orig(name)
+    if name == 'P5':
+        text = text.replace('; b = v.b', '')
+    return text
+couplet.fields_lemma = drop_b
+try:
+    report = couplet.check_crate(couplet.HERE / 'cases/struct_names', witness=False, log=lambda _: None)
+finally:
+    couplet.fields_lemma = orig
+by_name = {e['function']: e for e in report['functions']}
+pinned = by_name['once_tight::pinned']
+assert pinned['verdict'] == 'unknown', pinned
+assert 'missing field(s) of ' + chr(96) + 'once_tight-P5' + chr(96) + ': b' in pinned['why'], pinned
+assert by_name['once_loose::half_pinned']['verdict'] == 'loose', by_name['once_loose::half_pinned']"
+
+# Rattle's own answer on a signature is enough, even if the text checks let the test-only functions through.
+check "Rattle refuses a signature the real build doesn't have" python3 -c "
+import couplet
+couplet.differs_in_tests = lambda source: False
+report = couplet.check_crate(couplet.HERE / 'cases/test_decoy', witness=False, log=lambda _: None)
+why = {e['function']: e.get('why', '') for e in report['functions']}
+for name in ('wrap', 'add'):
+    assert 'its signature isn' in why[name], why"
+
+# A change that the printed contract doesn't show still ends FREE VERSE. An edit to a proof doesn't.
+seen_ledger=$tmp/unseen.json
+seen_copy=work/unseen_change_copy
+fresh_copy() { rm -rf "$seen_copy"; mkdir -p work; cp -r cases/unseen_change "$seen_copy"; }
+seen_check() { COUPLET_LEDGER="$seen_ledger" ./couplet check --no-witness "$seen_copy" > "$tmp/seen.txt" 2>/dev/null; }
+after_edit() {  # after_edit FILE OLD NEW: the copy with one edit, checked against the ledger
+  fresh_copy
+  python3 -c "
+import sys
+from pathlib import Path
+p, old, new = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+text = p.read_text()
+assert text.count(old) == 1, old
+p.write_text(text.replace(old, new))" "$seen_copy/$1" "$2" "$3" || return 9
+  seen_check
+}
+fresh_copy
+echo '{}' > "$seen_ledger"
+seen_check
+check "unseen_change starts as COUPLET" test "$?" -eq 1
+for fn in below_twice below_lid below_x below_kinds; do
+  COUPLET_LEDGER="$seen_ledger" ./couplet accept $fn --reason "test unseen change" > /dev/null 2>&1
+done
+fresh_copy
+echo '-- a note' >> "$seen_copy/proofs/Lib.antt"
+seen_check
+check "an edit to a proof exits 0" test "$?" -eq 0
+check "an edit to a proof stays FREE VERSE" grep -q '^4 free verse$' "$tmp/seen.txt"
+after_edit src/lib.rt "{ result ≤ x }
+{
+    0" "{ result ≤ x }
+{
+    0 + 0"
+check "an edit to a body exits 1" test "$?" -eq 1
+check "an edit to a body says the contract's text is the same" grep -q "REVISED .*though its own text did not" "$tmp/seen.txt"
+after_edit specs/Lib.antt "2 + twice n" "3 + twice n"
+check "an edit to a recursive spec exits 1" test "$?" -eq 1
+check "an edit to a recursive spec shows REVISED" grep -q 'below_twice  *REVISED' "$tmp/seen.txt"
+after_edit src/lib.rt "specs.One use lid" "specs.Two use lid"
+check "a changed ghost import exits 1" test "$?" -eq 1
+check "a changed ghost import shows REVISED" grep -q 'below_lid  *REVISED' "$tmp/seen.txt"
+after_edit src/lib.rt "below_x(x: u8) -> u8" "below_x(x: u64) -> u64"
+check "a changed number type exits 1" test "$?" -eq 1
+check "a changed number type shows REVISED" grep -q 'below_x  *REVISED' "$tmp/seen.txt"
+after_edit src/lib.rt "enum Kind { A, B }" "enum Kind { A, B, C }"
+check "a changed enum exits 1" test "$?" -eq 1
+check "a changed enum shows REVISED" grep -q 'below_kinds  *REVISED' "$tmp/seen.txt"
+rm -rf "$seen_copy"
+
+# Crates from strangers. Each of these used to pick a target, read a file or skip a function without a word.
+odd=work/odd_crate
+odd_crate() {  # odd_crate TEXT: a copy of bigger_fixed with TEXT as its build file
+  rm -rf "$odd"; mkdir -p work; cp -r cases/bigger_fixed "$odd"
+  printf '%s\n' "$1" > "$odd/BUILD.bazel"
+}
+load='load("//bazel:rules.bzl", "rattle_library")'
+real='rattle_library(name = "odd_crate")'
+odd_crate "$load
+# rattle_library(name = \"decoy\")
+$real"
+./couplet check --no-witness --json "$odd" > "$tmp/odd.json" 2>/dev/null
+check "a target inside a comment is skipped" test "$?" -eq 0
+check "the real target is checked" python3 -c "
+import json; r, = json.load(open('$tmp/odd.json'))['crates']
+assert r['target'] == 'odd_crate' and r['functions'][0]['verdict'] == 'tight' and r['unread_public'] == 0, r"
+odd_crate "$load
+$real
+rattle_library(name = \"other\")"
+check "two targets stop with one line" one_line "more than one Rattle target" check "$odd"
+odd_crate "$load
+[rattle_library(name = n) for n in [\"odd_crate\"]]"
+check "a target in a loop stops with one line" one_line "isn't a plain top-level target" check "$odd"
+for by_hand in root srcs specs proofs; do
+  odd_crate "$load
+rattle_library(name = \"odd_crate\", $by_hand = [\"src/real.rt\"])"
+  check "$by_hand set by hand stops with one line" one_line "sets $by_hand by hand" check "$odd"
+done
+odd_crate "load(\":mine.bzl\", \"rattle_library\")
+$real"
+check "someone else's rule stops with one line" one_line "doesn't load rattle_library from //bazel:rules.bzl" check "$odd"
+odd_crate "$load
+$real"
+ln -s ../../../README.md "$odd/src/notes.txt"
+check "a link out of the crate stops with one line" one_line "points outside the crate" check "$odd"
+rm "$odd/src/notes.txt"; ln -s nowhere "$odd/src/notes.txt"
+check "a broken link stops with one line" one_line "is a broken link" check "$odd"
+rm "$odd/src/notes.txt"; ln -s .. "$odd/src/up"
+check "a link to its own folder stops with one line" one_line "a folder it is in" check "$odd"
+rm "$odd/src/up"; ln -s lib.rt "$odd/src/copy.txt"
+cat >> "$odd/src/lib.rt" <<'EOF'
+
+pub mod deep {
+    pub fn loose(x: u8) -> u8
+        ensures { result ≤ x }
+    {
+        x
+    }
+}
+EOF
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "an unread public function exits 2" test "$?" -eq 2
+check "a link inside the crate is fine" grep -q 'odd_crate::bigger  *ONE-LINER' "$tmp/odd.txt"
+check "an unread public function is counted" grep -q '^odd_crate: 1 public function not read, so not checked' "$tmp/odd.txt"
+rm "$odd/src/copy.txt"
+
+# A build file must mean the same for Couplet's copy as for the crate, and leave no proof out.
+odd_crate "$load
+rattle_library(name = \"odd_crate\", deps = [\"//library/std\" if package_name() == \"x\" else \"//library/core\"])"
+check "a build file that looks at its folder stops with one line" one_line "isn.t a plain value" check "$odd"
+odd_crate "$load
+rattle_library(name = \"odd_crate\", unproved = [\"m\"])"
+check "unproved modules stop with one line" one_line "sets unproved by hand" check "$odd"
+
+# A quote in an AnTT comment opens nothing for Rattle. Couplet once took it for a string and hid what followed.
+odd_source() {  # odd_source: a plain crate whose src/lib.rt is stdin
+  odd_crate "$load
+$real"
+  { printf '#![targets("x86_64-linux")]\n\n'; cat; } > "$odd/src/lib.rt"
+  ./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
+}
+odd_source <<'EOF'
+pub fn tight(x: u8) -> u8
+    ensures {
+        result ≡ x -- "
+    }
+{
+    x
+}
+
+pub fn loose(x: u8) -> u8
+    ensures { result ≤ 255 }
+{
+    x
+}
+
+pub fn also_tight(x: u8) -> u8
+    ensures {
+        result ≡ x -- "
+    }
+{
+    x
+}
+EOF
+check "a quote in an AnTT comment exits 2" test "$?" -eq 2
+check "a quote in an AnTT comment stops this crate" grep -q "couldn't read the source (a contract has .* in it, on line" "$tmp/odd.txt"
+odd_source <<'EOF'
+#[total]
+pub fn first(x: u8) -> u8
+    ensures {
+        result ≡ x -- "
+    }
+{
+    x
+}
+
+#[total]
+pub fn wrap(x: u64) -> u64
+    ensures {
+        result % 256 ≡ x % 256 {- " }
+{ x }
+#[total]
+pub fn wrap(x: u8) -> u8
+    ensures { result % 256 ≡ x % 256 }
+/* -}
+    } // */
+{
+    x
+}
+EOF
+check "a function inside an AnTT comment is not read" test "$?" -eq 2 -a -z "$(grep ONE-LINER "$tmp/odd.txt")"
+
+# Functions Couplet can't list still count.
+odd_source <<'EOF'
+macro_rules! mk {
+    ($v:vis) => {
+        #[total]
+        $v fn loose(x: u8) -> u8
+            ensures { result ≤ 255 }
+        {
+            x
+        }
+    };
+}
+mk!(pub);
+
+pub fn same(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}
+EOF
+check "a function written by a macro exits 2" test "$?" -eq 2
+check "a function written by a macro is counted" grep -q '^odd_crate: 1 public function not read' "$tmp/odd.txt"
+odd_crate "$load
+$real"
+mkdir "$odd/real"; ln -s ../real "$odd/src/a"
+printf '#![targets("x86_64-linux")]\n\npub mod a;\n\npub mod hidden {\n    pub fn loose(x: u8) -> u8\n        ensures { result ≤ 255 }\n    {\n        x\n    }\n}\n' > "$odd/src/lib.rt"
+printf 'pub mod b;\n' > "$odd/src/a.rt"
+printf 'pub fn tight(x: u8) -> u8\n    ensures { result ≡ x }\n{\n    x\n}\n' > "$odd/real/b.rt"
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>/dev/null
+check "a linked folder doesn't hide an unread function" grep -q '^odd_crate: 1 public function not read' "$tmp/odd.txt"
+
+# Bytes that aren't text give one line about this crate, not a traceback.
+odd_crate "$load
+$real"
+printf '\377' >> "$odd/src/lib.rt"
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>&1
+check "a source file that isn't text exits 2" test "$?" -eq 2 -a -z "$(grep Traceback "$tmp/odd.txt")"
+odd_crate "$load
+$real"
+printf -- '-- \377\n' >> "$odd/proofs/Lib.antt"
+./couplet check --no-witness "$odd" > "$tmp/odd.txt" 2>&1
+check "a proof file that isn't text exits 2" test "$?" -eq 2 -a -z "$(grep Traceback "$tmp/odd.txt")"
+rm -rf "$odd"
+
+# AnTT shortens a long contract, and the short text can have a bracket without its partner.
+cut=work/cut_brackets; rm -rf "$cut"; cp -r cases/bigger_weak "$cut"
+python3 -c "
+expr = '(' * 40 + 'x' + ' + 1) * 2' * 40
+open('$cut/src/lib.rt', 'w').write('''#![targets(\"x86_64-linux\")]
+
+pub fn low(x: u8) -> u8
+    ensures { result ≤ %s }
+{
+    0
+}
+''' % expr)"
+./couplet check --no-witness --json "$cut" > "$tmp/cut_brackets.json" 2>/dev/null
+check "a bracket cut from its partner doesn't stop the run" python3 -c "
+import json; r, = json.load(open('$tmp/cut_brackets.json'))['crates']
+assert r['functions'][0]['verdict'] in ('loose', 'unknown'), r"
+rm -rf "$cut"
 
 rm -rf "$tmp"
 echo "$failures failed"

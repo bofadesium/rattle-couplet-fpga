@@ -15,6 +15,10 @@ def errors(text, prefix, total=None):
     return blocks + f"found {total or len(lines)} errors"
 
 
+def build_file(rule, name):
+    return f'load("{c.RULES[rule]}", "{rule}")\n{rule}(name = "{name}")\n'
+
+
 class Rounds(unittest.TestCase):
     def check(self, *rounds, requires="Unit"):
         self.builds = []
@@ -324,14 +328,14 @@ class Keep(unittest.TestCase):
 
     def test_apply_ledger_with_keep(self):
         def report(checks=None):
-            r = {"crate": "c", "functions": [{"function": "f", "verdict": "loose", "hash": "full-000000000000abcd",
+            r = {"crate": "c", "functions": [{"function": "f", "verdict": "loose", "hash": "full2-000000000000abcd",
                                               "counterexample": {"inputs": {"x": 0}, "r": 0, "s": 1}}]}
             if checks is not None:
                 r["_keep_checks"] = checks
             return r
 
         # Same hash with keep and no passing proof stays COUPLET.
-        ledger = {"c:f": {"hash": "full-000000000000abcd", "reason": "ok", "keep": "min result x"}}
+        ledger = {"c:f": {"hash": "full2-000000000000abcd", "reason": "ok", "keep": "min result x"}}
         r = report()
         c.apply_ledger(r, ledger)
         self.assertEqual(r["functions"][0]["verdict"], "loose")
@@ -346,12 +350,12 @@ class Keep(unittest.TestCase):
 
         # Different hash with keep becomes REVISED without needing a proof.
         r = report()
-        c.apply_ledger(r, {"c:f": {"hash": "full-0000000000009999", "reason": "ok", "keep": "min result x"}})
+        c.apply_ledger(r, {"c:f": {"hash": "full2-0000000000009999", "reason": "ok", "keep": "min result x"}})
         self.assertEqual(r["functions"][0]["verdict"], "changed")
 
         # Same hash without keep still becomes FREE VERSE.
         r = report()
-        c.apply_ledger(r, {"c:f": {"hash": "full-000000000000abcd", "reason": "ok"}})
+        c.apply_ledger(r, {"c:f": {"hash": "full2-000000000000abcd", "reason": "ok"}})
         self.assertEqual(r["functions"][0]["verdict"], "accepted")
         self.assertNotIn("keep", r["functions"][0])
 
@@ -531,7 +535,7 @@ class FullContract(unittest.TestCase):
                 self.assertNotIn("\n", err)
 
     def test_apply_ledger_old_and_missing_hashes(self):
-        full = "full-0123456789abcdef"
+        full = "full2-0123456789abcdef"
         def make_report(current_hash=full, hash_error=None):
             entry = {"function": "f", "verdict": "loose", "hash": current_hash,
                      "counterexample": {"inputs": {"x": 0}, "r": 0, "s": 1}}
@@ -543,13 +547,14 @@ class FullContract(unittest.TestCase):
                        {"reason": "ok"},
                        {"hash": 123, "reason": "ok"},
                        {"hash": None, "reason": "ok"},
+                       {"hash": "full-0123456789abcdef", "reason": "ok"},
                        {"hash": "0123456789abcdef", "reason": "ok", "keep": "result"}):
             with self.subTest(stored=stored):
                 r = make_report()
                 c.apply_ledger(r, {"c:f": stored})
                 e = r["functions"][0]
                 self.assertEqual(e["verdict"], "changed")
-                self.assertIn("before Couplet hashed the full contract", e["why"])
+                self.assertIn("hashed less", e["why"])
                 self.assertIn("couplet accept f --reason", e["why"])
                 self.assertNotIn("keep", e)
                 self.assertNotIn("keep_error", e)
@@ -568,7 +573,7 @@ class FullContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             last = Path(folder) / "last_run.json"
             ledger = Path(folder) / "ledger.json"
-            original = '{"c:f": {"hash": "full-1111111111111111", "reason": "keep"}}\n'
+            original = '{"c:f": {"hash": "full2-1111111111111111", "reason": "keep"}}\n'
             ledger.write_text(original)
             with patch.object(c, "LAST_RUN", last), patch.object(c, "LEDGER", ledger):
                 last.write_text(json.dumps([{"crate": "c", "functions": [
@@ -628,7 +633,7 @@ class FullContract(unittest.TestCase):
 
         entry, builds, _ = run_case("Lift {0, 𝓁} (in_x ≤ res_r)", lambda _: (True, "", 0))
         self.assertFalse(any("couplet-full-" in b for b in builds))
-        self.assertTrue(entry["hash"].startswith("full-") and len(entry["hash"]) == 21)
+        self.assertTrue(entry["hash"].startswith("full2-") and len(entry["hash"]) == 38)
 
         def good_full(text):
             line = next(i for i, l in enumerate(text.splitlines(), 1) if l.startswith("couplet-full-"))
@@ -637,7 +642,7 @@ class FullContract(unittest.TestCase):
         entry, builds, _ = run_case("Lift {0, 𝓁} …[10 bytes]…", good_full)
         self.assertTrue(any("couplet-full-" in b for b in builds))
         self.assertEqual(entry["contract"], "Unit × Lift {0, 𝓁} (couplet_in_0 ≤ couplet_res)")
-        self.assertTrue(entry["hash"].startswith("full-") and len(entry["hash"]) == 21)
+        self.assertTrue(entry["hash"].startswith("full2-") and len(entry["hash"]) == 38)
         self.assertNotIn("hash_error", entry)
 
         for label, bad_full in (
@@ -647,9 +652,460 @@ class FullContract(unittest.TestCase):
         ):
             with self.subTest(label=label):
                 crate_key = f"{c.module_path(c.HERE / 'cases/bigger_weak')}:bigger"
-                entry, _, keep_mock = run_case(None, bad_full, ledger={crate_key: {"hash": "full-0000000000000000", "keep": "result"}})
+                entry, _, keep_mock = run_case(None, bad_full, ledger={crate_key: {"hash": "full2-0000000000000000", "keep": "result"}})
                 self.assertEqual(entry["verdict"], "loose")
                 self.assertIsNone(entry["hash"])
                 self.assertEqual(entry["contract"], "requires: Unit\nensures: None")
                 self.assertTrue(entry["hash_error"] and "\n" not in entry["hash_error"])
                 keep_mock.assert_not_called()
+
+
+class TypesAndFiles(unittest.TestCase):
+    def test_top_level_counts_all_brackets(self):
+        source = """
+        mod inner { pub struct P { pub a: u8 } pub fn nested() -> u8 ensures { true } { 0 } }
+        hide!(pub struct Q { pub a: u8 });
+        hide!(pub fn macro_fn() -> u8 ensures { true } { 0 });
+        #[attr(pub struct R { pub a: u8 } pub fn attr_fn() -> u8 ensures { true } { 0 })]
+        pub struct Good { pub a: u8, pub(crate) b: bool, c: u16 }
+        impl Good {
+            fn skip_me() { pub fn inner_m(self) -> u8 ensures { true } { 0 } }
+            hide!(pub fn macro_m(self) -> u8 ensures { true } { 0 });
+            pub fn ok(self) -> u8 ensures { true } { self.a }
+        }
+        """
+        self.assertEqual(list(c.read_structs(source)), ["Good"])
+        fns = c.read_functions(source)
+        self.assertEqual([f.name for f in fns], ["Good::ok"])
+
+    def test_struct_fields_must_be_plain_identifiers(self):
+        source = """
+        pub struct Good { pub a: u8, pub(crate) b: bool, c: u64 }
+        pub struct WithAttr { #[cfg(test)] pub a: u8 }
+        pub struct PubAttr { pub #[allow(dead_code)] a: u8 }
+        pub struct WithGhost { pub ghost a: u8 }
+        pub struct RawName { pub r#type: u8 }
+        pub struct u8 { pub v: u64 }
+        """
+        self.assertEqual(list(c.read_structs(source)), ["Good"])
+
+    def test_repeated_and_renamed_types_in_one_file(self):
+        source = """
+        pub struct P { pub a: u8, pub b: u8 }
+        enum P { X }
+        pub fn uses_p(x: u8) -> P ensures { result.a ≡ x } { P { a: x, b: 0 } }
+        pub fn plain(x: u8) -> u8 ensures { result ≡ x } { x }
+        """
+        uses_p, plain = c.read_functions(source)
+        self.assertEqual(uses_p.skip, "the name P is defined more than once in this file")
+        self.assertIsNone(plain.skip)
+
+        for extra in (
+            "union P { a: u8 }",
+            "type P = u8;",
+            "trait P {}",
+            "mod m { use super::P; }",
+            "use other::Item as P;",
+            "hide!(pub struct P { pub a: u8 });",
+        ):
+            with self.subTest(extra=extra):
+                s = "pub struct P { pub a: u8, pub b: u8 }\n" + extra + "\npub fn f(x: P) -> u8 ensures { true } { x.a }"
+                fn, = c.read_functions(s)
+                self.assertEqual(fn.skip, "the name P is defined more than once in this file")
+
+        renamed = """
+        type u8 = u64;
+        use inner::Wide as u16;
+        use inner::{self, Other as bool};
+        use inner::u32 as MyWord;
+        use inner::*;
+        pub struct P { pub a: u8, pub b: u64 }
+        pub fn via_slice(s: &[u8]) -> usize ensures { true } { 0 }
+        pub fn via_struct(p: P) -> u64 ensures { true } { p.b }
+        pub fn via_use(x: u16) -> u16 ensures { true } { x }
+        pub fn via_bool(x: bool) -> bool ensures { true } { x }
+        pub fn ok_u32(x: u32) -> u32 ensures { true } { x }
+        pub fn ok_u64(x: u64) -> u64 ensures { true } { x }
+        """
+        fns = {f.name: f for f in c.read_functions(renamed)}
+        self.assertEqual(fns["via_slice"].skip, "u8 is renamed in this file")
+        self.assertEqual(fns["via_struct"].skip, "u8 is renamed in this file")
+        self.assertEqual(fns["via_use"].skip, "u16 is renamed in this file")
+        self.assertEqual(fns["via_bool"].skip, "bool is renamed in this file")
+        self.assertIsNone(fns["ok_u32"].skip)
+        self.assertIsNone(fns["ok_u64"].skip)
+
+        nested_ok = """
+        mod a { pub type u8 = u16; }
+        mod b { pub type u8 = u32; }
+        use a::*;
+        pub fn ok(x: u8) -> u8 ensures { result ≡ x } { x }
+        """
+        ok_fn, = c.read_functions(nested_ok)
+        self.assertIsNone(ok_fn.skip)
+
+    def test_duplicate_functions_and_couplet_is_prefix(self):
+        dup = """
+        pub fn same(x: u8) -> u8 ensures { true } { x }
+        fn same(x: u8) -> u8 ensures { true } { x }
+        """
+        f1, f2 = c.read_functions(dup, private=True)
+        self.assertEqual(f1.skip, "the name same is defined more than once in this file")
+        self.assertEqual(f2.skip, "the name same is defined more than once in this file")
+
+        with_comment = "// couplet_is_u8\npub fn ok(x: u8) -> u8 ensures { true } { x }"
+        self.assertIsNone(c.read_functions(with_comment)[0].skip)
+
+        with_name = "fn couplet_is_x() {}\npub fn blocked(x: u8) -> u8 ensures { true } { x }"
+        self.assertIn("couplet_is_", c.read_functions(with_name)[0].skip)
+
+    def test_read_crate_cross_file_clash_and_no_u8_leak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder)
+            src = crate / "src"
+            src.mkdir()
+            (src / "lib.rt").write_text("mod a;\nmod b;\nmod c;\nmod plain;\n")
+            (src / "a.rt").write_text(
+                "pub struct P { pub a: u8, pub b: u8 }\n"
+                "pub struct Q { pub a: u8 }\n"
+                "pub fn uses_p(x: P) -> u8 ensures { true } { x.a }\n"
+                "pub fn uses_q(x: Q) -> u8 ensures { true } { x.a }\n"
+            )
+            (src / "b.rt").write_text("pub enum P { One }\nuse crate::a::Q;\n")
+            (src / "c.rt").write_text("pub struct u8 { pub v: u64 }\npub fn wrap(x: u64) -> u8 ensures { true } { u8 { v: x } }\n")
+            (src / "plain.rt").write_text("pub fn same(x: u8) -> u8 ensures { true } { x }\n")
+            fns = {f.name: f for f in c.read_crate(crate, src / "lib.rt")}
+            self.assertEqual(fns["a::uses_p"].skip, "uses a struct whose name two of the crate's files define")
+            self.assertIsNone(fns["a::uses_q"].skip)
+            self.assertEqual(fns["c::wrap"].skip, "u8 is renamed in this file")
+            self.assertIsNone(fns["plain::same"].skip)
+            self.assertNotIn("u8", c.STRUCTS)
+            self.assertNotIn("P", c.STRUCTS)
+            self.assertIn("Q", c.STRUCTS)
+
+    def test_root_file_and_module_walk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder)
+            src = crate / "src"
+            (src / "a").mkdir(parents=True)
+            (src / "lib.rt").write_text("mod a;\nmod z { mod decoy; }\n")
+            (src / "main.rt").write_text("fn main() {}\n")
+            (src / "decoy.rt").write_text("pub fn wrong() {}\n")
+            (src / "a.rt").write_text("mod b;\n")
+            (src / "a" / "b.rt").write_text("pub fn ok() {}\n")
+            (src / "orphan").mkdir()
+            (src / "orphan.rt").write_text("mod child;\n")
+            (src / "orphan" / "child.rt").write_text("pub fn hidden() {}\n")
+
+            (crate / "BUILD.bazel").write_text(build_file("rattle_library", "demo"))
+            self.assertEqual(c.root_file(crate), src / "lib.rt")
+            self.assertEqual(
+                [m for _, m in c.module_files(crate, src / "lib.rt")],
+                ["", "a", "a::b"],
+            )
+
+            for rule in ("rattle_binary", "program_test"):
+                (crate / "BUILD.bazel").write_text(build_file(rule, "demo"))
+                self.assertEqual(c.root_file(crate), src / "main.rt")
+
+            (src / "main.rs").write_text("fn main() {}\n")
+            with self.assertRaisesRegex(c.CoupletError, "both src/main.rs and src/main.rt"):
+                c.root_file(crate)
+            (src / "main.rt").unlink()
+            with self.assertRaisesRegex(c.CoupletError, "is a .rs file"):
+                c.root_file(crate)
+
+    def test_type_check_helpers_and_probe_retry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder)
+            src = copy / "src"
+            src.mkdir()
+            (src / "lib.rt").write_text("pub fn ok(x: u64) -> u64 { x }\npub fn bad(x: u64) -> u8 { 0 }")
+            f_ok, f_bad = c.read_functions((src / "lib.rt").read_text())
+            f_ok.file, f_bad.file = Path("lib.rt"), Path("lib.rt")
+            orig = {}
+            info = c.write_type_checks(copy, [f_ok, f_bad], orig)
+            text = (src / "lib.rt").read_text().splitlines()
+            for line_no, ty in info[Path("lib.rt")]["lines"].items():
+                self.assertIn(f"= {ty.name};" if isinstance(ty, c.Function) else f"fn couplet_is_{ty}(", text[line_no - 1])
+            bad_line = next(n for n, t in info[Path("lib.rt")]["lines"].items() if t == "u8")
+            lemmas = c.Lemmas("demo", [f_ok, f_bad], type_imports=[info[Path("lib.rt")]["import"]])
+            output = f"error: mismatched types\n --> playground/demo/src/lib.rt:{bad_line}:1\n"
+            bad_types, bad_files = c.type_check_failures(output, info, lemmas)
+            self.assertEqual(bad_types, {(Path("lib.rt"), "u8")})
+            self.assertEqual(bad_files, set())
+
+            # Import matching must not confuse `couplet_is_u8-ensures` with `a-couplet_is_u8-ensures`.
+            multi = {
+                Path("lib.rt"): {"import": "couplet_is_u8-ensures", "lines": {}},
+                Path("a.rt"): {"import": "a-couplet_is_u8-ensures", "lines": {}},
+            }
+            imp_err = "error: missing `a-couplet_is_u8-ensures`\n --> Couplet.antt:2:1\n"
+            self.assertEqual(c.type_check_failures(imp_err, multi, lemmas), (set(), {Path("a.rt")}))
+
+            # Dropping all functions restores the file.
+            c.write_type_checks(copy, [], orig)
+            self.assertEqual((src / "lib.rt").read_text(), orig[Path("lib.rt")])
+
+    def test_failed_fields_lemma_forces_draft(self):
+        builds = []
+
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            builds.append(text)
+            if len(builds) == 1:
+                output = errors(text, "couplet-probe")
+                refusal = "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)"
+                return False, output.replace("refused", refusal), 0
+            if len(builds) == 2:
+                return False, errors(text, "couplet-fields-once_tight-P5").replace("refused", "missing field(s) of `once_tight-P5`: b"), 0
+            return True, "", 0
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)):
+            with patch.object(c, "bazel_build", build):
+                report = c.check_crate(c.HERE / "cases/struct_names", witness=False, log=lambda _: None)
+        by_name = {e["function"]: e for e in report["functions"]}
+        self.assertEqual(by_name["once_tight::pinned"]["verdict"], "unknown")
+        self.assertIn("missing field(s)", by_name["once_tight::pinned"]["why"])
+        self.assertEqual(by_name["once_loose::half_pinned"]["verdict"], "tight")
+        self.assertIn("couplet-fields-once_loose-P4", builds[-1])
+        self.assertNotIn("couplet-fields-once_tight-P5", builds[-1])
+
+    def test_probe_retry_drops_only_bad_type_without_blaming_crate(self):
+        crate_src = "pub fn ok(x: u64) -> u64 ensures { result ≡ x } { x }\npub fn bad(x: u64) -> u8 ensures { true } { 0 }\n"
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder) / "work"):
+            crate = Path(folder) / "demo_retry"
+            (crate / "src").mkdir(parents=True)
+            (crate / "BUILD.bazel").write_text(build_file("rattle_library", "demo_retry"))
+            (crate / "src" / "lib.rt").write_text(crate_src)
+            calls = []
+
+            def build(copy, target, timeout):
+                calls.append((copy / "src" / "lib.rt").read_text())
+                text = (copy / "proofs/Couplet.antt").read_text()
+                if len(calls) == 1:
+                    lines = calls[0].splitlines()
+                    bad_line = next(i for i, l in enumerate(lines, 1) if "couplet_is_u8(" in l)
+                    return False, f"error: mismatched types\n --> {copy}/src/lib.rt:{bad_line}:1\n", 0
+                if len(calls) == 2:
+                    output = errors(text, "couplet-probe")
+                    refusal = "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)"
+                    return False, output.replace("refused", refusal), 0
+                if len(calls) == 3:
+                    return False, errors(text, "couplet-impossible"), 0
+                return True, "", 0
+
+            with patch.object(c, "ROOT", Path(folder)), patch.object(c, "bazel_build", build):
+                report = c.check_crate(crate, witness=False, log=lambda _: None)
+        by_name = {e["function"]: e for e in report["functions"]}
+        self.assertEqual(by_name["bad"]["verdict"], "unknown")
+        self.assertEqual(by_name["bad"]["reason"], "unsupported")
+        self.assertIn("Rattle says u8 isn't the plain u8 here", by_name["bad"]["why"])
+        self.assertNotIn("see why with", by_name["bad"]["why"])
+        self.assertEqual(by_name["ok"]["verdict"], "tight")
+
+
+class HashFiles(unittest.TestCase):
+    def test_files_that_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder)
+            names = ["BUILD.bazel", "defs.bzl", "src/lib.rt", "src/table.bin", "specs/Lib.antt", "lemmas/A.antt",
+                     "proofs/Impls.antt", "proofs/Impls/P.antt", "mylib/src/Lib.antt", "mylib/antt-project.json",
+                     "proofs/more/BUILD.bazel", "proofs/more/src/Lib.antt"]
+            for name in names + ["proofs/Lib.antt", "README.md"]:
+                (crate / name).parent.mkdir(parents=True, exist_ok=True)
+                (crate / name).write_text("fn f() {}")
+            base = c.contract_files(crate)
+            self.assertEqual(sorted(name for name, _ in base), sorted(names))
+            (crate / "proofs/Lib.antt").write_text("other")
+            self.assertEqual(c.contract_files(crate), base)
+            for name, text in (("specs/Lib.antt", "other"), ("src/lib.rt", "fn f() { 1 }")):
+                (crate / name).write_text(text)
+                self.assertNotEqual(c.contract_files(crate), base)
+                base = c.contract_files(crate)
+
+    def test_a_bazel_folder_is_copied_like_any_other(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()), \
+                patch.object(c, "WORK", Path(folder).resolve() / "work"):
+            crate = Path(folder).resolve() / "x"
+            (crate / "bazel-lib").mkdir(parents=True)
+            (crate / "bazel-lib/Lib.antt").write_text("")
+            (crate / "BUILD.bazel").write_text("")
+            self.assertIn("bazel-lib/Lib.antt", [name for name, _ in c.contract_files(c.make_copy(crate))])
+            (crate / "bazel-out").symlink_to("/tmp")
+            self.assertIn("points outside the crate", c.bad_link(crate))
+
+    def test_types_are_in_the_hash(self):
+        def f(ty):
+            return c.Function("f", [("x", ty)], ty, "", True, False, 0)
+        with patch.dict(c.STRUCTS, {"P": [("a", "u8")]}, clear=True):
+            hashes = [c.contract_hash("same", f(ty), []) for ty in ("u8", "u64", "P")]
+        with patch.dict(c.STRUCTS, {"P": [("a", "u16")]}, clear=True):
+            hashes.append(c.contract_hash("same", f("P"), []))
+        self.assertEqual(len(set(hashes)), 4)
+
+
+class Strangers(unittest.TestCase):
+    def rule(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "BUILD.bazel").write_text(text)
+            try:
+                return c.crate_rule(Path(folder))
+            except c.CoupletError as error:
+                self.assertNotIn("\n", str(error))
+                return str(error)
+
+    def test_one_plain_target(self):
+        load = 'load("//bazel:rules.bzl", "rattle_library", "rattle_binary")\n'
+        plain = 'rattle_library(name = "x", deps = ["//library/std"])\n'
+        self.assertEqual(self.rule(load + plain), ("rattle_library", "x"))
+        self.assertEqual(self.rule(load + '# rattle_library(name = "y")\nsh_test(name = "t", srcs = ["t.sh"])\n' + plain),
+                         ("rattle_library", "x"))
+        self.assertEqual(self.rule('"""About."""\nload("//arch:defs.bzl", "CPU")\n' + load
+                                   + 'rattle_library(name = "x", processor = CPU)\n'), ("rattle_library", "x"))
+        for text, words in (
+            (load, "has no rattle_library"),
+            (load + plain + 'rattle_binary(name = "y")\n', "more than one"),
+            (load + plain + "alias = rattle_library\n", "more than one"),
+            (load + "alias = rattle_library\n", "isn't a plain"),
+            (load + 'rattle_library(name = "x" + "y")\n', "isn't a plain"),
+            (load + 'def f():\n    rattle_library(name = "x")\n', "isn't a plain"),
+            (load + 'rattle_library(name = "x", **more)\n', "by hand"),
+            (load + 'rattle_library(name = "x", root = "src/y.rt")\n', "sets root by hand"),
+            (load + 'rattle_library(name = "x", unproved = ["m"])\n', "sets unproved by hand"),
+            (load + 'rattle_library(name = "x", axioms = ["m.a"])\n', "sets axioms by hand"),
+            (load + 'rattle_library(name = "x", deps = [":a" if package_name() else ":b"])\n', "isn't a plain value"),
+            (load + 'alias(name = "a", actual = native.package_name())\n' + plain, "isn't a plain value"),
+            # Such a build file can turn proofs off once Couplet's log is there.
+            (load + 'rattle_library(name = "x", proved = len(glob(["couplet-probe.log"])) == 0)\n', "isn't a plain value"),
+            (load + 'alias(name = "a", actual = ":b" if glob(["*.log"]) else ":c")\n' + plain, "isn't a plain value"),
+            (load + '[alias(name = n, actual = ":b") for n in glob(["*.log"])]\n' + plain, "isn't a plain value"),
+            (load + 'load(":mine.bzl", "dep")\n' + plain, "loads a file of its own"),
+            (load + "DEPS = []\nrattle_library(name = 'x', deps = DEPS)\n", "isn't a plain value"),
+            (plain, "doesn't load"),
+            ('load(":rules.bzl", "rattle_library")\n' + plain, "doesn't load"),
+            ('load("//bazel:rules.bzl", rattle_library = "rattle_binary")\n' + plain, "doesn't load"),
+            ("rattle_library(name = ", "can't read"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn(words, self.rule(text))
+
+    def test_only_rattles_third_party_links_may_leave_the_crate(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()):
+            root = Path(folder).resolve()
+            crate = root / "examples/x"
+            (crate / "src").mkdir(parents=True)
+            for name in ("third_party/lib/examples/x/src/a.rt", "third_party/lib/examples/x/src/b.rt",
+                         "third_party/a.rt", "other/lib/examples/x/src/a.rt"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("")
+            for target, fine in (("third_party/lib/examples/x/src/a.rt", True), ("third_party/lib/examples/x/src/b.rt", False),
+                                 ("third_party/a.rt", False), ("other/lib/examples/x/src/a.rt", False)):
+                with self.subTest(target=target):
+                    (crate / "src/a.rt").symlink_to(root / target)
+                    self.assertEqual(c.bad_link(crate) is None, fine)
+                    (crate / "src/a.rt").unlink()
+            # Rattle's library keeps its own third_party folder.
+            arena, real = root / "library/arena/src/lib.rt", root / "library/third_party/rust/arena/src/lib.rt"
+            for file in (arena, real):
+                file.parent.mkdir(parents=True)
+            real.write_text("")
+            arena.symlink_to(real)
+            self.assertIsNone(c.bad_link(root / "library/arena"))
+
+    def test_public_functions_are_counted_anywhere(self):
+        source = """pub fn a() {} fn b() {} pub(crate) fn c() {}
+// pub fn no() {}
+pub mod m { pub const fn d() {} }
+impl Tr for X { fn e() { fn inner() {} } fn f(self) {} }
+impl X { pub fn g() {} fn h() {} }
+pub trait Tr { fn i(); }
+trait Hidden { fn j(); }
+"""
+        self.assertEqual(c.public_functions(source), 6)   # a, d, e, f, g, i
+        for hidden in ("pub asm fn a() {}", "pub /* \" */ fn a() {}", "mk!(pub);", "mk! { pub }", "mod m { mk!(pub); }",
+                       "impl X { mk!{pub} }", "::other::mk!(pub);", "r#type!(pub);",
+                       "const K: i32 = 5 --1; mk!(pub);", "#[derive(Clone, Mk)] struct S;", "#[derive(a::Clone)] struct S;",
+                       "use a::Clone; #[derive(Clone)] struct S;", "pub trait T where [u8; 1]: Copy { fn a(); }",
+                       "pub trait T<const N: usize = {1}> { fn a(); }", "impl T<[u8; 1]> for S { fn a() {} }",
+                       "impl<level l> T for S where l >= 1, logic l { fn a() {} } impl T for R {}",
+                       'const X: &str = "\npub fn a() {}\n";'):
+            with self.subTest(hidden=hidden):
+                self.assertEqual(c.public_functions(hidden), 1)
+        self.assertEqual(c.public_functions("#[derive(Clone)] struct S;", {"Clone"}), 1)
+        for nothing in ("// pub fn a() {}", "/// ```\n/// pub fn a() {}", "fn a() { assert!(x); mk!(pub); }",
+                        "const X: u8 = size!();", "macro_rules! mk { () => {}; }",
+                        "#[derive(Clone, Copy, rust::LooseEq)] struct S;", "use core::clone::Clone; #[derive(Clone)] struct S;"):
+            with self.subTest(nothing=nothing):
+                self.assertEqual(c.public_functions(nothing), 0)
+
+    def test_text_that_reads_two_ways_stops_the_file(self):
+        # A contract holds AnTT, where `//` and `/*` are plain words, and a quote or a brace in a comment opens nothing.
+        for text in ('{ x -- "\n}', "{ x -- }\n}", "{ x {- { -} }", '{ x {- {- " -} -} }', "{ x -- /*\n}", "{ let // = x in x }",
+                     "{ let /* = x in x }", "{ let */ = x in x }", '{ r"a" }', "{ x '{' }", '{ "a\n" }', "{ «\"» }", "{ {- }"):
+            for head in ("fn f() ensures ", "fn f() ensures* ok ", "ghost n: ", "ghost n = ", "ghost n: { x } = ", "ghost ",
+                         "fn f() { prove! ", 'fn f() for "x" '):
+                with self.subTest(text=text, head=head), self.assertRaisesRegex(ValueError, "contract.* on line [12]"):
+                    c.strip_comments(head + text)
+
+    def test_comments_follow_the_language_they_are_in(self):
+        for text, hidden in (("fn f() ensures { x -- it's fine\n}", "-- it's fine"), ("fn f() ensures { x {- plain -} }", "{- plain -}"),
+                             ("fn f() ensures { x } /* { */ { 1 }", "/* { */"), ('struct S { a: u8 } // -- "', '// -- "'),
+                             ("fn f() ensures { x--y }", ""), ("const K: i32 = 5 --1; mk!(pub);", ""),
+                             ("fn f() { if --y == y { x } else { {-1} } }", "")):
+            with self.subTest(text=text):
+                self.assertEqual(c.strip_comments(text), text.replace(hidden, " " * len(hidden)) if hidden else text)
+
+    def test_code_that_depends_on_the_test_build(self):
+        same = "pub fn f(x: u8) -> u8 ensures { result ≡ x } { x }\n"
+        for extra, plain in (("#[cfg(test)]\nmod tests;\n", True), ("#[cfg(test)]\nmod tests { fn g() {} }\n", True),
+                             ("#[cfg(test)]\nmacro_rules! m { () => {} }\n", False), ("#[cfg(test)]\nm!();\n", False),
+                             ("#[ cfg(test)] fn g() {}\n", False), ("#[cfg_attr(test, total)] fn g() {}\n", False),
+                             ('// #[cfg(test)] fn g()\n', True)):
+            with self.subTest(extra=extra):
+                self.assertEqual(c.differs_in_tests(extra + same), not plain)
+
+    def test_clauses_couplet_does_not_read(self):
+        for clause, why in (("requires io { ⊥ }", "memory or IO"), ("requires* { x }", "memory or IO"),
+                            ("ensures* { x }", "memory or IO"), ("requires* io { x }", "memory or IO"),
+                            ("always io { x }", "memory or IO"), ("ensures io grows { x }", "memory or IO"),
+                            ("spec { x }", "spec clause"), ("ghost n: { ℕ }", "can't read one of its clauses"),
+                            ("panics_only_if { ⊥ }", None), ("requires small { x < 9 }", None)):
+            with self.subTest(clause=clause):
+                f, = c.read_functions(f"pub fn f(x: u8) -> u8 ensures {{ result ≡ x }} {clause} {{ x }}\npub struct S {{}}")
+                self.assertEqual(f.skip is None, why is None, f.skip)
+                if why:
+                    self.assertIn(why, f.skip)
+
+    def test_cut_brackets(self):
+        self.assertEqual(c.read_shape("(a ⊎ …[90 bytes]… b"), ("atom", "?"))
+        self.assertEqual(c.read_shape("a ⊎ b")[0], "or")
+
+
+class AllowedInputs(unittest.TestCase):
+    def function(self, *params):
+        return c.Function("f", list(params), "u8", "", True, True, 0)
+
+    def test_only_unit_itself_is_unit(self):
+        for text in ("Unit", "Unit {𝓁}", " Unit {𝓁 ⊔ 𝓁₁} "):
+            self.assertTrue(c.is_unit(text), text)
+        for text in ("UnitLike 0 0", "Unit.x", "Unit × (x < x)", "Unit {𝓁} × (x < x)", "?", ""):
+            self.assertFalse(c.is_unit(text), text)
+        self.assertEqual(c.proof_of("UnitLike in_x in_x"), "grind")
+
+    def test_printed_values_come_first_and_must_fit(self):
+        f = self.function(("x", "u8"), ("s", "&[u8]"))
+        blocks = ["at `in_x` = 5, `length in_s.now` = 3. It read", "at `in_x` = `6`", "at `in_x` = 256"]
+        found = c.allowed_inputs(f, "Path ℕ in_x 5", blocks)
+        self.assertEqual(found[:2], [{"x": 5, "s": [0, 0, 0]}, {"x": 6, "s": []}])
+        self.assertTrue(all(at["x"] < 256 and len(at["s"]) <= c.SLICE_LIMIT for at in found))
+
+    def test_numbers_in_requires_are_tried_with_their_neighbours(self):
+        f = self.function(("x", "u16"), ("y", "usize"))
+        found = c.allowed_inputs(f, "(1000 ≤ in_x) × (in_y ≤ 70)", [])
+        for at in ({"x": 1000, "y": 1000}, {"x": 1001, "y": 0}, {"x": 0, "y": 71}, {"x": 3, "y": 3}):
+            self.assertIn(at, found)
+        self.assertLessEqual(len(found), 80)
+
+    def test_no_parameters(self):
+        self.assertEqual(c.allowed_inputs(self.function(), "0 < 1", []), [{}])

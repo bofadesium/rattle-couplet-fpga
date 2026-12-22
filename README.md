@@ -7,7 +7,7 @@ contract can be proved and still say very little. Couplet asks one question of e
 
 > For the same input, can two different results both satisfy the contract?
 
-If not, the contract pins the result down, and AnTT, Rattle's proof assistant, has checked a proof of it.
+If not, at most one result passes for each input, and AnTT, Rattle's proof assistant, has checked a proof of it.
 If so, Couplet shows one input and the two results AnTT checked. It also tries to build a body
 returning each answer.
 
@@ -76,14 +76,21 @@ change Rattle or your crates. It checks a copy of each crate in `work/`.
 ./couplet accept <function> --reason "..." --keep 'min result most'
 ```
 
-`check` exits 1 for COUPLET or REVISED, 2 for DRAFT, WRITER'S BLOCK, a skipped crate or an error,
-and 0 otherwise. The highest code wins. See [JSON and exit codes](docs/json.md)
-for a [working CI example](examples/ci.sh).
+`check` exits 1 for COUPLET or REVISED, 2 for DRAFT, WRITER'S BLOCK, a public function it didn't read, a skipped
+crate or an error, and 0 otherwise. The highest code wins. See [JSON and exit codes](docs/json.md)
+for a [working CI example](examples/ci.sh), and read
+[As a gate](docs/json.md#as-a-gate-for-other-peoples-crates) before you check crates you didn't write.
 
 `accept` records the contract in `couplet.ledger.json` (or the path in `COUPLET_LEDGER`). The function
 shows as FREE VERSE until its contract changes, then as REVISED. Write `crate/path:inner::name` when a name
-is in more than one crate. The hash covers the full contract. Entries saved by an older Couplet show as
-REVISED until you accept them again.
+is in more than one crate.
+
+The hash covers the full contract, the types in the signature, and every file in the crate that can change
+what the contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, any AnTT library inside the crate, and
+the build file. So an edit to any of those shows REVISED, even one inside a function body, and the line says
+whether the contract's own text changed. The hash doesn't cover definitions in other crates, AnTT libraries
+outside the crate, Rattle's own libraries or Rattle itself. Entries saved by an older Couplet show as REVISED
+until you accept them again.
 
 A mistake, like a wrong path or a folder that isn't a crate, stops Couplet with one line that says what to
 type instead. Colors turn off when the output isn't a terminal or when `NO_COLOR` is set. A
@@ -125,9 +132,12 @@ not prove that value is the right one, and Couplet may fail to prove a part that
 - **Where:** public functions at the top level of each module file, and methods that take `self` by value.
   Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
-- **Existence:** for every input `requires` allows, at least one result must meet `ensures`. Only
-  `#[total]` functions are guaranteed to pass this. It matters most when a contract is written before its
-  code: `cases/impossible` builds and still fails it.
+- **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle
+  guarantees that only for `#[total]` functions. For the rest, Couplet tries sample inputs, so a contract no
+  result can meet at some other input can still show ONE-LINER. It matters most when a contract is written
+  before its code: `cases/impossible` builds and still fails it.
+- **An allowed input:** if `requires` rules out every input, any promise is tight. So a ONE-LINER with a
+  `requires` also needs one input AnTT confirms is allowed. If Couplet finds none, it says DRAFT.
 
 ## Verdicts
 
@@ -138,7 +148,7 @@ not prove that value is the right one, and Couplet may fail to prove a part that
 | REVISED | changed | You accepted this one as loose, and its contract has changed since. |
 | DRAFT | unknown | Couplet couldn't decide, and says why. Not a pass. |
 | FREE VERSE | accepted | Loose on purpose: you accepted it, with a reason. |
-| ONE-LINER | tight | Only one result passes for each input. AnTT checked the proof. |
+| ONE-LINER | tight | At most one result passes for each input. AnTT checked the proof. |
 
 The report is sorted worst first, in that order.
 
@@ -174,6 +184,9 @@ says it may stop at 64 or a little later. The contract also accepts 0 and 1.
 
 `./couplet check --private examples/zlib/blocks` reaches `header::same_run` too.
 Ask for one zero at the start of `[0]`. Both 0 and 1 pass.
+
+[Open Rattle PR 1060](experiments/pr1060/README.md) adds one promise to each match helper. With it, `equal_bytes`,
+`match8`, `match16`, `match32`, `extend_match` and `header::same_run` are ONE-LINER. `match_about` stays a COUPLET.
 
 See [the adder run](reports/DOGFOOD.md) for a full adder and a 4-bit adder.
 
@@ -248,22 +261,23 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 41 of 350 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 39 of 350 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
-| Unsupported result | 165 |
-| No `ensures` | 58 |
+| Unsupported result | 161 |
+| No plain `ensures` | 62 |
 | Unsupported parameter | 33 |
 | Generic over a type | 29 |
 | `&self` or `&mut self` | 13 |
 | `async` or `unsafe` function | 11 |
+| A `spec`, memory or IO clause beside `ensures` | 2 |
 
 - zlib's `tables::distance_symbol` is DRAFT: its contract uses a table lookup that no strategy or attempt
   has unfolded yet.
 - A crate with more than about 50 checkable functions may come out DRAFT, because AnTT prints at most 100
-  errors per build. It is never reported wrongly.
+  errors per build.
 - One answer isn't the right answer. Couplet checks how many results a contract allows, not whether they're
   the right ones. A ONE-LINER can pin the wrong result, and a COUPLET can allow wrong ones: in run 6,
   `some_byte` promises only `result < 256`.
@@ -332,7 +346,7 @@ tests/run.sh
 ```
 
 It checks every case in `cases/` and `examples/` against [tests/expected.txt](tests/expected.txt), then
-runs the command-line tests, and fails if any verdict changes. About a minute and a half.
+runs the command-line tests, and fails if any verdict changes. About eight minutes on a laptop.
 
 ## License
 
