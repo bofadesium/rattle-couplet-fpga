@@ -1,0 +1,7 @@
+alu_testbench correct=10 incorrect=0
+CONTROL_TB correct=8 incorrect=0
+INST_MEM_TB correct=10 incorrect=4
+REG_TB does not compile
+TOP_LEVEL_TB correct=10 incorrect=1
+ALU_CHECK cases=100501 result=0 sign=0 magnitude=0 overflow_add=0 overflow_sub=9913 overflow_compare=15074
+ALU_CHECK equal_pairs=13 zero_seen_high=0 greater_than_differs_if_signed=10074
