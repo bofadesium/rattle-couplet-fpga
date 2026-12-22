@@ -73,6 +73,7 @@ change Rattle or your crates. It checks a copy of each crate in `work/`.
 ./couplet check --no-witness ...        # hide witness details in the report
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
+./couplet accept <function> --reason "..." --keep 'min result most'
 ```
 
 `check` exits 1 for COUPLET or REVISED, 2 for DRAFT, WRITER'S BLOCK, a skipped crate or an error,
@@ -92,6 +93,27 @@ plain = false            # true: plain verdict names
 [colors]                 # by poetic or plain name, as "#rrggbb"
 COUPLET = "#e0a030"
 ```
+
+### Keep one part fixed
+
+Pass `--keep` to `accept` with one line of AnTT using the parameters and `result` to name the part of
+the answer that must stay fixed:
+
+```
+./couplet accept match_about --reason "past most, any valid match works" --keep 'min result most'
+```
+
+Couplet checks the crate again and accepts only if AnTT proves that any two allowed answers give the
+same value for that part, and confirms one allowed input and two in-range results where the part
+differs. Constants and expressions like `0` or `result - result` are refused. Common names (`min`, `+`,
+`-`, `*`, `length`, `take`, `drop`) and `s.now` work without imports.
+
+The ledger stores the expression under `"keep"`, and every `check` proves it again while the contract
+hash matches. If that proof fails, times out, or the text in the ledger is refused, the function stays
+COUPLET instead of FREE VERSE.
+
+`--keep` proves only that the named part is the same for any two answers the contract allows. It does
+not prove that value is the right one, and Couplet may fail to prove a part that really is fixed.
 
 ## What it checks
 

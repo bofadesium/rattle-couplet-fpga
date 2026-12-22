@@ -201,3 +201,155 @@ class Slices(unittest.TestCase):
         first = next(c for c in samples if len(c["inputs"]["s"]) >= c["inputs"]["most"] + 32)
         self.assertEqual(first["inputs"], {"s": [0] * 96, "a": 0, "b": 0, "most": 64})
         self.assertLess(max(first["r"], first["s"]), first["inputs"]["most"])
+
+
+class Keep(unittest.TestCase):
+    def test_text_checks(self):
+        for ok in ["min result most", "result + 1", "result * 2", "result - 1",
+                   "length (take result s.now)", "drop result s.now", "min (result) (most)"]:
+            self.assertIsNone(c.keep_text_error(ok), ok)
+        bad_cases = [
+            ("", "empty"),
+            ("   ", "empty"),
+            (123, "text"),
+            ("result\n+ 1", "one line"),
+            ("result\r+ 1", "one line"),
+            ("result + sorry", "sorry"),
+            ("result + SoRrY", "SoRrY"),
+            ("result + axiom", "axiom"),
+            ("result + ?", "?"),
+            ("result + {! !}", "{!"),
+            ("result -- comment", "--"),
+            ("result ≡ most", "value"),
+            ("result ≢ 0", "value"),
+            ("result ≤ most", "value"),
+            ("result < most", "value"),
+            ("result ≥ 0", "value"),
+            ("result > 0", "value"),
+            ("result × 0", "value"),
+            ("result ⊎ 0", "value"),
+            ("result → 0", "value"),
+            ("result; extra", "disallowed"),
+            ("result { }", "disallowed"),
+            ("(min result most", "unbalanced"),
+            ("min result most)", "unbalanced"),
+            (")result(", "unbalanced"),
+            ("0", "result"),
+            ("most", "result"),
+            ("result_x", "result"),
+            ("my_result", "result"),
+            ("result-1", "result"),
+        ]
+        for text, needle in bad_cases:
+            err = c.keep_text_error(text)
+            self.assertIsNotNone(err, text)
+            self.assertIn(needle, err, (text, err))
+
+    def test_param_clashes(self):
+        clash_min, = c.read_functions("pub fn f(min: u8, x: u8) -> u8 ensures { true } { x }")
+        self.assertIn("min", c.keep_param_error(clash_min, "min result x"))
+        self.assertIsNone(c.keep_param_error(clash_min, "result + x"))
+        clash_res, = c.read_functions("pub fn f(result: u8) -> u8 ensures { true } { result }")
+        self.assertIn("result", c.keep_param_error(clash_res, "result + 1"))
+        slice_len, = c.read_functions("pub fn f(s: &[u8], length: usize) -> usize ensures { true } { 0 }")
+        self.assertIn("length", c.keep_param_error(slice_len, "length + result"))
+        self.assertIsNone(c.keep_param_error(slice_len, "result + 1"))
+        num_len, = c.read_functions("pub fn f(length: u8) -> u8 ensures { true } { 0 }")
+        self.assertIsNone(c.keep_param_error(num_len, "result + length"))
+
+    def test_take_hints(self):
+        ens = "Lift {0, 𝓁} record {equal : Path (List ℕ) (take res_r (drop in_a in_s.now)) (take res_r (drop in_b in_s.now))}"
+        self.assertEqual(c.take_hints(ens), [
+            "get_or-take res_s (drop in_a in_s.now) res_r 0",
+            "get_or-take res_r (drop in_a in_s.now) res_s 0",
+            "get_or-take res_s (drop in_b in_s.now) res_r 0",
+            "get_or-take res_r (drop in_b in_s.now) res_s 0",
+        ])
+        self.assertEqual(c.take_hints("Lift {0, 𝓁} (res_r ≤ in_most)"), [])
+        fn, = c.read_functions(
+            "pub fn m(s: &[u8], a: usize, b: usize) -> usize "
+            "ensures { take result (drop a s.now) ≡ take result (drop b s.now) } { 0 }"
+        )
+        truncated = "Lift {0, 𝓁} record {equal : Path (List ℕ) (take res_r (drop in_a …[40 bytes]…now))}"
+        self.assertEqual(c.take_hints(truncated, fn), [
+            "get_or-take res_s (drop in_a in_s.now) res_r 0",
+            "get_or-take res_r (drop in_a in_s.now) res_s 0",
+            "get_or-take res_s (drop in_b in_s.now) res_r 0",
+            "get_or-take res_r (drop in_b in_s.now) res_s 0",
+        ])
+        bad_fn, = c.read_functions(
+            "pub fn m(s: &[u8]) -> usize ensures { take result (sorry s.now) ≡ take result (s.now) } { 0 }"
+        )
+        self.assertEqual(c.take_hints(truncated, bad_fn), [
+            "get_or-take res_s (in_s.now) res_r 0",
+            "get_or-take res_r (in_s.now) res_s 0",
+        ])
+
+    def test_varies_samples_include_most_and_input_values(self):
+        fn, = c.read_functions("pub fn match_about(s: &[u8], a: usize, b: usize, most: usize) -> usize ensures { true } { 0 }")
+        samples = c.varies_samples(fn, "Lift {0, 𝓁} Unit")
+        self.assertLessEqual(len(samples), 27)
+        self.assertTrue(any(at["most"] > 0 and r == 0 and s == 1 for at, r, s in samples))
+        self.assertTrue(any(at["most"] == 64 and s == 64 for at, r, s in samples))
+
+    def test_check_keep_refuses_bad_text_without_building(self):
+        fn, = c.read_functions("pub fn bigger(x: u8, y: u8) -> u8 ensures { true } { x }")
+        called = []
+        run_all = lambda *_: called.append("run_all") or ({}, None)
+        run = lambda *_: called.append("run") or (True, "", [], [])
+        res = c.check_keep("bigger_weak", fn, "0", "Unit", "", run_all, run, Path("/nonexistent"))
+        self.assertFalse(res["ok"])
+        self.assertIn("result", res["why"])
+        self.assertEqual(called, [])
+
+    def test_check_keep_requires_final_build(self):
+        fn, = c.read_functions("pub fn bigger(x: u8, y: u8) -> u8 ensures { true } { x }")
+        seen = []
+
+        def run_all(lemmas, label):
+            seen.append((label, lemmas.text))
+            return {}, None
+
+        def run(lemmas, label):
+            seen.append((label, lemmas.text))
+            return False, "build failed", [], []
+
+        res = c.check_keep("bigger_weak", fn, "result", "Unit", "Lift {0, 𝓁} Unit",
+                           run_all, run, Path("/nonexistent"))
+        self.assertFalse(res["ok"])
+        self.assertIn("final build", res["why"])
+        self.assertNotIn("get_or-take", seen[1][1])
+        self.assertIn("couplet-kept in_x in_y res_r ≡ couplet-kept in_x in_y res_s", seen[1][1])
+
+    def test_apply_ledger_with_keep(self):
+        def report(checks=None):
+            r = {"crate": "c", "functions": [{"function": "f", "verdict": "loose", "hash": "abcd",
+                                              "counterexample": {"inputs": {"x": 0}, "r": 0, "s": 1}}]}
+            if checks is not None:
+                r["_keep_checks"] = checks
+            return r
+
+        # Same hash with keep and no passing proof stays COUPLET.
+        ledger = {"c:f": {"hash": "abcd", "reason": "ok", "keep": "min result x"}}
+        r = report()
+        c.apply_ledger(r, ledger)
+        self.assertEqual(r["functions"][0]["verdict"], "loose")
+        self.assertIn("kept part wasn't proved", c.detail_of(r["functions"][0]))
+
+        # Same hash with keep and passing proof becomes FREE VERSE and shows keep.
+        r = report({"c:f": {"ok": True, "keep": "min result x"}})
+        c.apply_ledger(r, ledger)
+        self.assertEqual(r["functions"][0]["verdict"], "accepted")
+        self.assertEqual(r["functions"][0]["keep"], "min result x")
+        self.assertIn("keeps min result x", c.detail_of(r["functions"][0]))
+
+        # Different hash with keep becomes REVISED without needing a proof.
+        r = report()
+        c.apply_ledger(r, {"c:f": {"hash": "9999", "reason": "ok", "keep": "min result x"}})
+        self.assertEqual(r["functions"][0]["verdict"], "changed")
+
+        # Same hash without keep still becomes FREE VERSE.
+        r = report()
+        c.apply_ledger(r, {"c:f": {"hash": "abcd", "reason": "ok"}})
+        self.assertEqual(r["functions"][0]["verdict"], "accepted")
+        self.assertNotIn("keep", r["functions"][0])

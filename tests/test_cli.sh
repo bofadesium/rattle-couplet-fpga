@@ -125,6 +125,65 @@ check "a clause cannot add a declaration" one_line "one plain AnTT" strengthen "
 check "a maximal prefix pins down a private helper" ./couplet strengthen --private cases/slices zeros \
   --ensures '(n : ℕ) → n ≤ length bytes.now → take n bytes.now ≡ replicate n 0 → n ≤ result'
 
+# --keep: prove one part stays fixed on keep_match, refuse weak/constant/bad ones, and re-check from the ledger.
+keep_refuse() {
+  local ledger=$1 needle=$2; shift 2
+  local before=$tmp/before.json
+  cp "$ledger" "$before"
+  local out rc
+  out=$(COUPLET_LEDGER="$ledger" ./couplet "$@" 2>&1); rc=$?
+  [ "$rc" -eq 2 ] || return 1
+  [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] && printf '%s' "$out" | grep -q "$needle" && cmp -s "$before" "$ledger"
+}
+keep_ledger=$tmp/keep.json
+echo '{}' > "$keep_ledger"
+COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness cases/keep_match > /dev/null 2>&1
+check "keep_match starts as COUPLET" test "$?" -eq 1
+check "keep refuses result (not fixed)" keep_refuse "$keep_ledger" "stays fixed" accept match_about --reason x --keep 'result'
+check "keep refuses 0" keep_refuse "$keep_ledger" "must use result" accept match_about --reason x --keep '0'
+check "keep refuses most" keep_refuse "$keep_ledger" "must use result" accept match_about --reason x --keep 'most'
+check "keep refuses result - result" keep_refuse "$keep_ledger" "depends on the result" accept match_about --reason x --keep 'result - result'
+check "keep refuses a banned word" keep_refuse "$keep_ledger" "uses sorry" accept match_about --reason x --keep 'result + sorry'
+COUPLET_LEDGER="$keep_ledger" ./couplet accept match_about --reason "keep min" --keep 'min result most' > "$tmp/keep_acc.txt" 2>&1
+check "keep_match accepts min result most" test "$?" -eq 0
+check "ledger stores keep" grep -q '"keep": "min result most"' "$keep_ledger"
+COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness cases/keep_match > "$tmp/keep_ok.txt" 2>/dev/null
+check "kept FREE VERSE exits 0" test "$?" -eq 0
+check "kept FREE VERSE shows the kept part" bash -c "grep -q 'FREE VERSE' '$tmp/keep_ok.txt' && grep -q 'keeps min result most' '$tmp/keep_ok.txt'"
+COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness --json cases/keep_match > "$tmp/keep_ok.json" 2>/dev/null
+check "kept JSON includes keep" python3 -c "
+import json; e = json.load(open('$tmp/keep_ok.json'))['crates'][0]['functions'][0]
+assert e['verdict'] == 'accepted' and e['keep'] == 'min result most'"
+
+python3 -c "
+import json; p = '$keep_ledger'; d = json.load(open(p))
+for v in d.values(): v['keep'] = 'result'
+json.dump(d, open(p, 'w'))"
+COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness cases/keep_match > "$tmp/keep_bad.txt" 2>/dev/null
+check "hand-edited keep exits 1" test "$?" -eq 1
+check "hand-edited keep stays COUPLET and says why" bash -c "grep -q 'COUPLET' '$tmp/keep_bad.txt' && ! grep -q 'FREE VERSE' '$tmp/keep_bad.txt' && grep -q \"kept part wasn't proved\" '$tmp/keep_bad.txt'"
+
+python3 -c "
+import json; p = '$keep_ledger'; d = json.load(open(p))
+for v in d.values(): v.pop('keep', None)
+json.dump(d, open(p, 'w'))"
+COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness cases/keep_match > "$tmp/keep_none.txt" 2>/dev/null
+check "ledger entry without keep still gives FREE VERSE" bash -c "grep -q 'FREE VERSE' '$tmp/keep_none.txt'"
+
+python3 -c "
+import json; p = '$keep_ledger'; d = json.load(open(p))
+for v in d.values(): v['keep'] = 'min result most'; v['hash'] = '0000'
+json.dump(d, open(p, 'w'))"
+COUPLET_LEDGER="$keep_ledger" ./couplet check --no-witness cases/keep_match > "$tmp/keep_rev.txt" 2>/dev/null
+check "changed hash with keep exits 1" test "$?" -eq 1
+check "changed hash with keep shows REVISED" grep -q 'REVISED' "$tmp/keep_rev.txt"
+
+keep_old_ledger=$tmp/keep_old.json
+echo '{}' > "$keep_old_ledger"
+COUPLET_LEDGER="$keep_old_ledger" ./couplet check --no-witness cases/keep_match_old > /dev/null 2>&1
+check "keep_match_old starts as COUPLET" test "$?" -eq 1
+check "keep_match_old refuses min result most" keep_refuse "$keep_old_ledger" "stays fixed" accept match_about --reason x --keep 'min result most'
+
 rm -rf "$tmp"
 echo "$failures failed"
 exit $((failures > 0))
