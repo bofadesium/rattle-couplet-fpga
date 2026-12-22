@@ -182,15 +182,18 @@ meets the new contract and checking existence on other inputs are separate work.
 
 ## Contracts an AI wrote
 
-Four runs, 20 small functions each, contracts written by Claude Sonnet 5.5 as a fresh agent with no tools
-and no word of Couplet ([experiments/ai_contracts](experiments/ai_contracts/README.md)):
+Six runs, 20 small functions each, contracts written by an AI in a fresh session that used no tools
+and had no word of Couplet ([experiments/ai_contracts](experiments/ai_contracts/README.md)).
+Runs 5 and 6 took three answers per function, 60 in all:
 
-| Run | The writer saw | ONE-LINER | COUPLET | DRAFT | Repairs |
-|---|---|---|---|---|---|
-| 1 | each signature and body | 20 | 0 | 0 | 1 |
-| 2 | each signature and a one-line description | 20 | 0 | 0 | 0 |
-| 3 | each signature and a description of properties: 10 pinned to one answer, 10 open | 10 | 10 | 0 | 0 |
-| 4 | the same, with two or more conditions in each description: 10 pinned, 10 open | 10 | 10 | 0 | 0 |
+| Run | Writer | The writer saw | ONE-LINER | COUPLET | Didn't build | Other DRAFT | Unusable | Repairs |
+|---|---|---|---|---|---|---|---|---|
+| 1 | Claude Sonnet 5.5 | each signature and body | 20 | 0 | 0 | 0 | 0 | 1 |
+| 2 | Claude Sonnet 5.5 | each signature and a one-line description | 20 | 0 | 0 | 0 | 0 | 0 |
+| 3 | Claude Sonnet 5.5 | each signature and a description of properties: 10 pinned to one answer, 10 open | 10 | 10 | 0 | 0 | 0 | 0 |
+| 4 | Claude Sonnet 5.5 | the same, with two or more conditions in each description: 10 pinned, 10 open | 10 | 10 | 0 | 0 | 0 | 0 |
+| [5](experiments/ai_contracts/run5/README.md) | Codex (gpt-6.3-astra) | the same kind of description, on slices and structs: 10 pinned, 10 open | 30 | 27 | 3 | 0 | 0 | 0 |
+| [6](experiments/ai_contracts/run6/README.md) | Claude Sonnet 5.5 | the same 20 prompts as run 5 | 24 | 27 | 0 | 4 | 5 | 0 |
 
 In runs 1 and 2 the writer pinned the result with `≡` to a formula taken from the body or the description.
 A contract like that is tight by design, and the example in Rattle's guide is in the same style:
@@ -198,7 +201,14 @@ A contract like that is tight by design, and the example in Rattle's guide is in
 and all 10 open ones came out loose, which is what those descriptions allow. One word apart:
 "the largest even number that is at most `x`" is a ONE-LINER, "any even number that is at most `x`" is
 a COUPLET at x=2, where 2 and 0 both pass. Run 4 asked for two or more things at once and came out the
-same: all 10 pinned tight, all 10 open loose. One model, small functions: this says nothing about larger code.
+same: all 10 pinned tight, all 10 open loose.
+
+Runs 5 and 6 used two different models on the same 20 functions. In both, every answer Couplet settled matched
+its label: pinned ones came out ONE-LINER, open ones COUPLET. They part ways elsewhere.
+In run 5, the three `some_byte` contracts don't build. In run 6, five answers hold two contracts each, so
+there is nothing to check. Two `some_byte` answers have no `ensures`, and two `divide` answers stay DRAFT.
+Four answers miss their description, and two of those still come out COUPLET: a contract can allow two
+answers and still allow the wrong ones. Two models, small functions: this says nothing about larger code.
 
 ## With Claude Code
 
@@ -231,6 +241,11 @@ The scan counts signatures. Run `couplet check` for verdicts.
   has unfolded yet.
 - A crate with more than about 50 checkable functions may come out DRAFT, because AnTT prints at most 100
   errors per build. It is never reported wrongly.
+- One answer isn't the right answer. Couplet checks how many results a contract allows, not whether they're
+  the right ones. A ONE-LINER can pin the wrong result, and a COUPLET can allow wrong ones: in run 6,
+  `some_byte` promises only `result < 256`.
+- `divide` is DRAFT when its contract says `x ≡ quot * d + rem` and `rem < d`. That pins one answer, but
+  `omega` can't reason about `quot * d`, a product of two unknowns, so Couplet finds no proof.
 - Every verdict except DRAFT rests on a lemma AnTT checked. You also trust that Couplet states each lemma
   correctly. The lemma files stay in `work/<crate>/couplet-*.antt` for review.
 

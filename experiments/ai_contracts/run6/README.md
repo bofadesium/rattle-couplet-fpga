@@ -8,9 +8,10 @@ get tight contracts and open descriptions get loose ones?
 The pattern holds for all 51 answers Couplet can settle. All 24 pinned ones
 are ONE-LINER. All 27 open ones are COUPLET. Run 5 settles 57 of 60.
 
-A loose contract can still be wrong. Two of those 27 allow an answer the
-description rules out. That leaves 49 samples with both a matching contract
-and a decisive verdict.
+**2 of the 27 COUPLETs don't match their description:** `some_byte` sample 3
+and `wide` sample 1. Each allows an answer the description rules out. Couplet
+checks how many answers a contract allows, not whether they're the right ones.
+That leaves 49 samples with both a matching contract and a decisive verdict.
 
 ### Where the description and the contract part ways
 
