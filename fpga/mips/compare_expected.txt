@@ -1,0 +1,21 @@
+rtl/ALU.sv
+operation result    sign      magnitude overflow  zero
+store     same      same      same      differs   same
+add       same      same      same      same      same
+subtract  same      same      same      differs   same
+load      same      same      same      differs   same
+equal     same      same      same      differs   differs
+greater   same      same      same      differs   same
+less      same      same      same      differs   same
+unused    same      same      same      differs   same
+
+fixed/ALU.sv
+operation result    sign      magnitude overflow  zero
+store     same      same      same      same      same
+add       same      same      same      same      same
+subtract  same      same      same      same      same
+load      same      same      same      same      same
+equal     same      same      same      same      same
+greater   same      same      same      same      same
+less      same      same      same      same      same
+unused    same      same      same      same      same

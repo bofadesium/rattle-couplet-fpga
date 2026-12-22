@@ -1,5 +1,5 @@
 // Compares ALU.sv with a plain reference on every pair of corner values plus random pairs.
-// The reference is ordinary SystemVerilog. It is NOT the proven Rattle reference, which comes later.
+// The reference is ordinary SystemVerilog, on sampled inputs. compare.sh has the proven one, on every input.
 // Values are 15-bit two's complement. Each output is counted separately so one bug can't hide another.
 module ALU_CHECK();
 	logic [14:0] a, b, alu_result, magnitude;
