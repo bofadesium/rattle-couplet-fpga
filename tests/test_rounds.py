@@ -54,6 +54,20 @@ class Rounds(unittest.TestCase):
         self.assertNotIn("couplet-unique", self.builds[2])
         self.assertEqual(entry["reason"], "undecided")
 
+    def test_duplicate_errors_from_library_and_tests_targets(self):
+        # rattle_library builds both :name and :name.tests, so each failing lemma
+        # and `found N errors` summary can appear twice in one build output.
+        doubled = lambda text: errors(text, "couplet-vacuous") + "\n" + errors(text, "couplet-vacuous")
+        entry = self.check(doubled, None, requires="P")
+        self.assertEqual(entry["verdict"], "tight")
+        self.assertEqual(entry["strategy"], "omega")
+
+    def test_elided_type_in_parse_shape(self):
+        # AnTT elides long computed types with `…[N bytes]…`, which can leave parens unbalanced.
+        elided = "Lift {0, 𝓁} (Path Bool res_r (cond a (is_le (compare (suc x) y…[39 bytes]…(is_le (compare (suc x) z)) true))"
+        self.assertEqual(c.parse_shape(elided), ("atom", elided))
+        self.assertFalse(c.has_or(c.parse_shape(elided)))
+
     def test_final_failure(self):
         entry = self.check(None, "crash")
         self.assertEqual(entry["reason"], "build")
