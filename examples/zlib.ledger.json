@@ -1,7 +1,7 @@
 {
   "examples/zlib/bytes:equal_bytes": {
-    "hash": "80c319caaa95f8ee",
-    "contract": "requires: Lift {0, 𝓁} (Path ℕ in_a in_b → ⊥)\nensures: Lift {0, 𝓁} record {few : suc res_r ≤ 8; equal : Path (List ℕ) (take res_r (in_a % 256 ∷ in…[522 bytes]…_b / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ∷ []))}",
+    "hash": "full-c869f79515d4dce4",
+    "contract": "  Lift {0, 𝓁} (couplet_in_0 ≡ couplet_in_1 → ⊥)\n        × Lift {0, 𝓁}\n            record {few : suc couplet_res ≤ 8;\n              equal : take\n                couplet_res\n                (couplet_in_0 % 256 ∷ couplet_in_0 / 256 % 256 ∷ couplet_in_0 / 256 / 256 % 256 ∷ couplet_in_0 / 256 / 256 / 256 % 256 ∷ couplet_in_0 / 256 / 256 / 256 / 256 % 256 ∷\n                  couplet_in_0 / 256 / 256 / 256 / 256 / 256 % 256 ∷ couplet_in_0 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ∷ couplet_in_0 / 256 / 256 / 256 / 256 / 256 / 256 / 256 %\n                  256 ∷ []) ≡\n                take\n                  couplet_res\n                  (couplet_in_1 % 256 ∷ couplet_in_1 / 256 % 256 ∷ couplet_in_1 / 256 / 256 % 256 ∷ couplet_in_1 / 256 / 256 / 256 % 256 ∷ couplet_in_1 / 256 / 256 / 256 / 256 %\n                    256 ∷ couplet_in_1 / 256 / 256 / 256 / 256 / 256 % 256 ∷ couplet_in_1 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ∷ couplet_in_1 / 256 / 256 / 256 / 256 / 256 / 256 /\n                    256 % 256 ∷ [])}",
     "counterexample": {
       "inputs": {
         "a": 0,
@@ -11,10 +11,10 @@
       "s": 0
     },
     "reason": "A Rattle author: the match must be valid for correctness, but not maximal; maximal only matters for compression performance.",
-    "accepted": "2026-12-21 16:50"
+    "accepted": "2026-12-21 22:21"
   },
   "examples/zlib/bytes:match8": {
-    "hash": "6ff0bf7bdb381258",
+    "hash": "full-6ff0bf7bdb381258",
     "contract": "requires: Lift {0, 𝓁} record {a : in_a + 8 ≤ length in_s.now; b : in_b + 8 ≤ length in_s.now}\nensures: Lift {0, 𝓁} record {few : res_r ≤ 8; equal : Path (List ℕ) (take res_r (drop in_a in_s.now)) (take res_r (drop in_b in_s.now))}",
     "counterexample": {
       "inputs": {
@@ -35,10 +35,10 @@
       "s": 1
     },
     "reason": "Same reasoning as equal_bytes, our reading: a shorter prefix of 8 matching bytes still matches.",
-    "accepted": "2026-12-21 16:50"
+    "accepted": "2026-12-21 22:21"
   },
   "examples/zlib/bytes:match16": {
-    "hash": "404f29f9a90deae7",
+    "hash": "full-404f29f9a90deae7",
     "contract": "requires: Lift {0, 𝓁} record {a : in_a + 16 ≤ length in_s.now; b : in_b + 16 ≤ length in_s.now}\nensures: Lift {0, 𝓁} record {few : res_r ≤ 16; equal : Path (List ℕ) (take res_r (drop in_a in_s.now)) (take res_r (drop in_b in_s.now))}",
     "counterexample": {
       "inputs": {
@@ -67,10 +67,10 @@
       "s": 1
     },
     "reason": "Same reasoning as equal_bytes, our reading: a shorter prefix of 16 matching bytes still matches.",
-    "accepted": "2026-12-21 16:50"
+    "accepted": "2026-12-21 22:21"
   },
   "examples/zlib/bytes:match32": {
-    "hash": "b5668c758b9e8cbe",
+    "hash": "full-b5668c758b9e8cbe",
     "contract": "requires: Lift {0, 𝓁} record {a : in_a + 32 ≤ length in_s.now; b : in_b + 32 ≤ length in_s.now}\nensures: Lift {0, 𝓁} record {few : res_r ≤ 32; equal : Path (List ℕ) (take res_r (drop in_a in_s.now)) (take res_r (drop in_b in_s.now))}",
     "counterexample": {
       "inputs": {
@@ -115,10 +115,10 @@
       "s": 1
     },
     "reason": "Same reasoning as equal_bytes, our reading: a shorter prefix of 32 matching bytes still matches.",
-    "accepted": "2026-12-21 16:50"
+    "accepted": "2026-12-21 22:21"
   },
   "examples/zlib/bytes:match_about": {
-    "hash": "bf7a2e9bb5211ab8",
+    "hash": "full-bf7a2e9bb5211ab8",
     "contract": "requires: Lift {0, 𝓁} record {a : in_a + in_most + 32 ≤ length in_s.now; b : in_b + in_most + 32 ≤ length in_s.now}\nensures: Lift {0, 𝓁} record {few : res_r ≤ in_most + 32; equal : Path (List ℕ) (take res_r (drop in_a in_s.now)) (take res_r (drop in_b in_s.now))}",
     "counterexample": {
       "inputs": {
@@ -228,11 +228,11 @@
       "s": 1
     },
     "reason": "Same reasoning as equal_bytes, our reading: the match can stop short of the target length and still be valid.",
-    "accepted": "2026-12-21 16:50"
+    "accepted": "2026-12-21 22:21"
   },
   "examples/zlib/bytes:extend_match": {
-    "hash": "8240f8c7d2e1e20b",
-    "contract": "requires: Lift {0, 𝓁} record {a : in_a + in_most ≤ length in_s.now; b : in_b + in_most ≤ length in_s.no…[63 bytes]…en (drop in_a in_s.now)) (take in_len (drop in_b in_s.now))}\nensures: Lift {0, 𝓁} record {within : in_len ≤ res_r × res_r ≤ in_most; equal : Path (List ℕ) (take res_r (drop in_a in_s.now)) (take res_r (drop in_b in_s.now))}",
+    "hash": "full-ac557b0ceb758c57",
+    "contract": "  Lift {0, 𝓁}\n            record {a : couplet_in_1 + couplet_in_4 ≤ length couplet_in_0.now;\n              b : couplet_in_2 + couplet_in_4 ≤ length couplet_in_0.now;\n              len : couplet_in_3 ≤ couplet_in_4;\n              equal : take couplet_in_3 (drop couplet_in_1 couplet_in_0.now) ≡ take couplet_in_3 (drop couplet_in_2 couplet_in_0.now)}\n        × Lift {0, 𝓁}\n            record {within : couplet_in_3 ≤ couplet_res × couplet_res ≤ couplet_in_4;\n              equal : take couplet_res (drop couplet_in_1 couplet_in_0.now) ≡ take couplet_res (drop couplet_in_2 couplet_in_0.now)}",
     "counterexample": {
       "inputs": {
         "a": 0,
@@ -247,11 +247,11 @@
       "s": 1
     },
     "reason": "Same reasoning as equal_bytes, our reading: keeping the original match is valid even when more bytes match.",
-    "accepted": "2026-12-21 16:50"
+    "accepted": "2026-12-21 22:21"
   },
   "examples/zlib/blocks:header::same_run": {
-    "hash": "8e0613f30b8f41ba",
-    "contract": "requires: Lift {0, 𝓁} (in_at ≤ length in_lengths.now)\nensures: Lift {0, 𝓁} record {within : res_r ≤ in_most × in_at + res_r ≤ length in_lengths.now; same :…[51 bytes]…ow) (take in_at in_lengths.now ++ replicate res_r in_value)}",
+    "hash": "full-a6f684c6ab73f58e",
+    "contract": "  Lift {0, 𝓁} (couplet_in_1 ≤ length couplet_in_0.now)\n        × Lift {0, 𝓁}\n            record {within : couplet_res ≤ couplet_in_3 × couplet_in_1 + couplet_res ≤ length couplet_in_0.now;\n              same : take (couplet_in_1 + couplet_res) couplet_in_0.now ≡ take couplet_in_1 couplet_in_0.now ++ replicate couplet_res couplet_in_2}",
     "counterexample": {
       "inputs": {
         "at": 0,
@@ -265,6 +265,6 @@
       "s": 1
     },
     "reason": "Same reasoning as equal_bytes, our reading: a shorter run still repeats the right code length.",
-    "accepted": "2026-12-21 16:50"
+    "accepted": "2026-12-21 22:21"
   }
 }

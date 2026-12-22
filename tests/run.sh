@@ -31,7 +31,7 @@ for r in report["crates"]:
                 assert e["reason"] == "unsupported" and e["why"], e
             continue
         assert r["final_build"] == "passed" and e["strategy"], e
-        assert e["contract"] and len(e["hash"]) == 16 and e["strategies"], e
+        assert e["contract"] and e["hash"].startswith("full-") and len(e["hash"]) == 21 and e["strategies"], e
         if verdict == "loose":
             c = e["counterexample"]
             assert "inputs" in c and c["r"] != c["s"], e

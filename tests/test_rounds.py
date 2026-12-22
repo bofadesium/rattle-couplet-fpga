@@ -1,4 +1,5 @@
 """Feed build failures to the real verdict logic without crashing Bazel."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -323,14 +324,14 @@ class Keep(unittest.TestCase):
 
     def test_apply_ledger_with_keep(self):
         def report(checks=None):
-            r = {"crate": "c", "functions": [{"function": "f", "verdict": "loose", "hash": "abcd",
+            r = {"crate": "c", "functions": [{"function": "f", "verdict": "loose", "hash": "full-000000000000abcd",
                                               "counterexample": {"inputs": {"x": 0}, "r": 0, "s": 1}}]}
             if checks is not None:
                 r["_keep_checks"] = checks
             return r
 
         # Same hash with keep and no passing proof stays COUPLET.
-        ledger = {"c:f": {"hash": "abcd", "reason": "ok", "keep": "min result x"}}
+        ledger = {"c:f": {"hash": "full-000000000000abcd", "reason": "ok", "keep": "min result x"}}
         r = report()
         c.apply_ledger(r, ledger)
         self.assertEqual(r["functions"][0]["verdict"], "loose")
@@ -345,11 +346,310 @@ class Keep(unittest.TestCase):
 
         # Different hash with keep becomes REVISED without needing a proof.
         r = report()
-        c.apply_ledger(r, {"c:f": {"hash": "9999", "reason": "ok", "keep": "min result x"}})
+        c.apply_ledger(r, {"c:f": {"hash": "full-0000000000009999", "reason": "ok", "keep": "min result x"}})
         self.assertEqual(r["functions"][0]["verdict"], "changed")
 
         # Same hash without keep still becomes FREE VERSE.
         r = report()
-        c.apply_ledger(r, {"c:f": {"hash": "abcd", "reason": "ok"}})
+        c.apply_ledger(r, {"c:f": {"hash": "full-000000000000abcd", "reason": "ok"}})
         self.assertEqual(r["functions"][0]["verdict"], "accepted")
         self.assertNotIn("keep", r["functions"][0])
+
+
+class FullContract(unittest.TestCase):
+    def test_full_contract_text(self):
+        good_single = "error: this hole needs `Unit {𝓁} × Lift {0, 𝓁} (in_x ≤ res_r)`\n --> Couplet.antt:1:1\n"
+        self.assertEqual(c.full_contract_text(good_single), ("Unit {𝓁} × Lift {0, 𝓁} (in_x ≤ res_r)", None))
+
+        good_multi = (
+            "error: this hole needs `  Lift {0, 𝓁} (in_x ≤ 10)\n"
+            " --> Couplet.antt:12:10\n"
+            "  |\n"
+            "12 | couplet-full-f = simp (e) ?\n"
+            "  |                        ^\n"
+            "  × Lift {0, 𝓁} (in_x ≤ res_r)`\n"
+            "  this_target : ThisTarget\n"
+        )
+        text, err = c.full_contract_text(good_multi)
+        self.assertIsNone(err)
+        self.assertIn("in_x ≤ 10", text)
+        self.assertIn("in_x ≤ res_r", text)
+
+        # A contract line starting with `|` after the 4-line snippet must be kept, never dropped.
+        with_pipe_line = (
+            "error: this hole needs `  Lift {0, 𝓁} (in_x ≤ 10)\n"
+            " --> Couplet.antt:12:10\n"
+            "  |\n"
+            "12 | couplet-full-f = simp (e) ?\n"
+            "  |                        ^\n"
+            "  | alt\n"
+            "  × Lift {0, 𝓁} (in_x ≤ res_r)`\n"
+        )
+        text, err = c.full_contract_text(with_pipe_line)
+        self.assertIsNone(err)
+        self.assertIn("| alt", text)
+
+        # Missing the snippet's pointer line means a `|` line must be refused, never skipped.
+        missing_pointer = (
+            "error: this hole needs `  Lift {0, 𝓁} (in_x ≤ 10)\n"
+            " --> Couplet.antt:12:10\n"
+            "  |\n"
+            "12 | couplet-full-f = simp (e) ?\n"
+            "  | alt\n"
+            "  × Lift {0, 𝓁} (in_x ≤ res_r)`\n"
+        )
+        got, err = c.full_contract_text(missing_pointer)
+        self.assertIsNone(got)
+        self.assertTrue(err and "\n" not in err)
+
+        bad_cases = [
+            None,
+            "",
+            "error: type mismatch `Unit`",
+            "error: this hole needs `Unit\nUnit`",
+            "error: this hole needs `Unit",
+            "error: this hole needs `Unit` extra",
+            "error: this hole needs `   `",
+            "error: this hole needs `Unit\n --> Couplet.antt:1:1\nUnit`",
+            "error: this hole needs `Unit\n --> Couplet.antt:1:1\n  |\n1 | x\n  | ^\nUnit",
+        ]
+        for marker in ("…", "cut:", "(unfolded", "couplet_old_", "-as-written"):
+            bad_cases.append(f"error: this hole needs `Lift {marker} x`\n --> Couplet.antt:1:1\n")
+        for block in bad_cases:
+            with self.subTest(block=block):
+                got, err = c.full_contract_text(block)
+                self.assertIsNone(got)
+                self.assertTrue(err and "\n" not in err)
+
+        cut_marks = [
+            ("…[cut: the first 4096 of 20000 bytes are shown; `antt report` has all of it]", "over 16384 bytes"),
+            ("…[cut: the first 4096 of more than 65536 bytes are shown; `antt report` has the first 65536]", "over 65536 bytes"),
+            ("…[cut: the text would exceed the display's cap]", "display cap"),
+            ("[cut: the text would exceed the display's cap]", "display cap"),
+            ("…[not reached]", "not reached"),
+        ]
+        for mark, want in cut_marks:
+            single = f"error: this hole needs `Lift {{0, 𝓁}} x {mark}`\n --> Couplet.antt:1:1\n"
+            wrapped = (
+                "error: this hole needs `  Lift {0, 𝓁} (in_x ≤ 10)\n"
+                " --> Couplet.antt:12:10\n"
+                "  |\n"
+                "12 | couplet-full-f = simp (e) ?\n"
+                "  |                        ^\n"
+                f"  × Lift {{0, 𝓁}} x {mark}`\n"
+            )
+            for block in (single, wrapped):
+                with self.subTest(mark=mark, wrapped=(block is wrapped)):
+                    got, err = c.full_contract_text(block)
+                    self.assertIsNone(got)
+                    self.assertIn("AnTT cut it", err)
+                    self.assertIn(want, err)
+                    self.assertNotIn("\n", err)
+
+        # Backticks inside a wrapped mark must not be read as closing the contract.
+        wrapped_backtick = (
+            "error: this hole needs `  Lift {0, 𝓁} (in_x ≤ 10)\n"
+            " --> Couplet.antt:12:10\n"
+            "  |\n"
+            "12 | couplet-full-f = simp (e) ?\n"
+            "  |                        ^\n"
+            "  …[cut: the first 4096 of 20000 bytes are shown; `antt report`\n"
+            "  has all of it]`\n"
+        )
+        got, err = c.full_contract_text(wrapped_backtick)
+        self.assertIsNone(got)
+        self.assertIn("over 16384 bytes", err)
+
+        # Single-line slice hole error with trailing `computes no further` note.
+        slice_single = (
+            "error: this hole needs `Lift {0, 𝓁} (3 ≤ length couplet_in_0.now) × "
+            "Lift {0, 𝓁} (length couplet_res.now ≤ 3)  (`length couplet_in_0.now` "
+            "computes no further: `length` matches on `couplet_in_0.now`; "
+            "`length couplet_res.now` computes no further: `length` matches on `couplet_res.now`)`\n"
+            " --> Couplet.antt:1:1\n"
+        )
+        self.assertEqual(
+            c.full_contract_text(slice_single),
+            ("Lift {0, 𝓁} (3 ≤ length couplet_in_0.now) × Lift {0, 𝓁} (length couplet_res.now ≤ 3)", None),
+        )
+
+        # Wrapped keep_match form with the note on the last line.
+        slice_wrapped = (
+            "error: this hole needs `  Lift {0, 𝓁} record {a : couplet_in_1 ≤ length couplet_in_0.now}\n"
+            " --> Couplet.antt:15:10\n"
+            "  |\n"
+            "15 | couplet-full-match_about = simp (e) ?\n"
+            "  |                                     ^\n"
+            "        × Lift {0, 𝓁} record {few : couplet_res ≤ couplet_in_3 + 32}\n"
+            "        (`length couplet_in_0.now` computes no further: `length` matches on `couplet_in_0.now`)`\n"
+        )
+        text, err = c.full_contract_text(slice_wrapped)
+        self.assertIsNone(err)
+        self.assertIn("few : couplet_res ≤ couplet_in_3 + 32", text)
+        self.assertNotIn("computes no further", text)
+        self.assertNotIn("`", text)
+
+        # A stray backtick in the contract must be refused (alone or alongside a note).
+        for stray in (
+            "error: this hole needs `Lift {0, 𝓁} (`bad`)`\n --> Couplet.antt:1:1\n",
+            "error: this hole needs `Lift {0, 𝓁} `bad`  (`length couplet_in_0.now` computes no further: `length`)`\n --> Couplet.antt:1:1\n",
+        ):
+            with self.subTest(stray=stray):
+                got, err = c.full_contract_text(stray)
+                self.assertIsNone(got)
+                self.assertTrue(err and "\n" not in err)
+
+        # A wrapped line ending in a backtick inside the note must be refused, not cut short.
+        note_wrap_backtick = (
+            "error: this hole needs `  Lift {0, 𝓁} (3 ≤ length couplet_in_0.now)\n"
+            " --> Couplet.antt:15:10\n"
+            "  |\n"
+            "15 | couplet-full-f = simp (e) ?\n"
+            "  |                           ^\n"
+            "        (`length couplet_in_0.now` computes no further: `length`\n"
+            "        matches on `couplet_in_0.now`)`\n"
+        )
+        got, err = c.full_contract_text(note_wrap_backtick)
+        self.assertIsNone(got)
+        self.assertTrue(err and "\n" not in err)
+
+        # A cut mark together with a note must be refused as cut.
+        for cut_with_note in (
+            "error: this hole needs `Lift {0, 𝓁} x …[cut: the text would exceed the display's cap]  (`length couplet_in_0.now` computes no further: `length`)`\n --> Couplet.antt:1:1\n",
+            "error: this hole needs `  Lift {0, 𝓁} (3 ≤ length couplet_in_0.now)\n"
+            " --> Couplet.antt:15:10\n"
+            "  |\n"
+            "15 | couplet-full-f = simp (e) ?\n"
+            "  |                           ^\n"
+            "        × Lift …[cut: the first 4096 of 20000 bytes are shown; `antt report` has all of it]\n"
+            "        (`length couplet_in_0.now` computes no further: `length`)`\n",
+        ):
+            with self.subTest(cut_with_note=cut_with_note):
+                got, err = c.full_contract_text(cut_with_note)
+                self.assertIsNone(got)
+                self.assertIn("AnTT cut it", err)
+                self.assertNotIn("\n", err)
+
+    def test_apply_ledger_old_and_missing_hashes(self):
+        full = "full-0123456789abcdef"
+        def make_report(current_hash=full, hash_error=None):
+            entry = {"function": "f", "verdict": "loose", "hash": current_hash,
+                     "counterexample": {"inputs": {"x": 0}, "r": 0, "s": 1}}
+            if hash_error is not None:
+                entry["hash_error"] = hash_error
+            return {"crate": "c", "functions": [entry]}
+
+        for stored in ({"hash": "0123456789abcdef", "reason": "ok"},
+                       {"reason": "ok"},
+                       {"hash": 123, "reason": "ok"},
+                       {"hash": None, "reason": "ok"},
+                       {"hash": "0123456789abcdef", "reason": "ok", "keep": "result"}):
+            with self.subTest(stored=stored):
+                r = make_report()
+                c.apply_ledger(r, {"c:f": stored})
+                e = r["functions"][0]
+                self.assertEqual(e["verdict"], "changed")
+                self.assertIn("before Couplet hashed the full contract", e["why"])
+                self.assertIn("couplet accept f --reason", e["why"])
+                self.assertNotIn("keep", e)
+                self.assertNotIn("keep_error", e)
+
+        r = make_report(current_hash=None, hash_error="full contract text contains …")
+        c.apply_ledger(r, {"c:f": {"hash": full, "reason": "ok"}})
+        e = r["functions"][0]
+        self.assertEqual(e["verdict"], "changed")
+        self.assertIn("full contract text contains …", e["why"])
+
+        r = make_report(current_hash=None, hash_error="full contract text contains …")
+        c.apply_ledger(r, {})
+        self.assertEqual(r["functions"][0]["verdict"], "loose")
+
+    def test_accept_refuses_hash_error_and_old_last_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            last = Path(folder) / "last_run.json"
+            ledger = Path(folder) / "ledger.json"
+            original = '{"c:f": {"hash": "full-1111111111111111", "reason": "keep"}}\n'
+            ledger.write_text(original)
+            with patch.object(c, "LAST_RUN", last), patch.object(c, "LEDGER", ledger):
+                last.write_text(json.dumps([{"crate": "c", "functions": [
+                    {"function": "f", "verdict": "loose", "hash": None,
+                     "hash_error": "AnTT cut it: it is over 16384 bytes"}
+                ]}]))
+                for keep in (None, "result"):
+                    with self.assertRaises(c.CoupletError) as ctx:
+                        c.accept("f", "because", keep=keep)
+                    msg = str(ctx.exception)
+                    self.assertEqual(msg, "couldn't read the full contract for c:f (AnTT cut it: it is over 16384 bytes)")
+                    self.assertNotIn("couplet:", msg)
+                    self.assertNotIn("\n", msg)
+                    self.assertEqual(ledger.read_text(), original)
+
+                last.write_text(json.dumps([{"crate": "c", "functions": [
+                    {"function": "f", "verdict": "loose", "hash": "0123456789abcdef"}
+                ]}]))
+                with self.assertRaisesRegex(c.CoupletError, "run `couplet check` first") as ctx:
+                    c.accept("f", "because")
+                self.assertNotIn("\n", str(ctx.exception))
+                self.assertEqual(ledger.read_text(), original)
+
+    def test_check_crate_full_contract_paths(self):
+        def run_case(ens_probe, full_reply, ledger=None):
+            builds = []
+
+            def build(copy, target, timeout):
+                text = (copy / "proofs/Couplet.antt").read_text()
+                builds.append(text)
+                if len(builds) == 1:
+                    blocks = []
+                    for i, line in enumerate(text.splitlines(), 1):
+                        if line.startswith("couplet-probe-req"):
+                            blocks.append("error: computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)\n"
+                                          f" --> Couplet.antt:{i}:1\n")
+                        elif line.startswith("couplet-probe-ens"):
+                            if ens_probe is None:
+                                blocks.append(f"error: refused\n --> Couplet.antt:{i}:1\n")
+                            else:
+                                blocks.append("error: computed as far as they go, the two types are `⊥` (expected) and "
+                                              f"`{ens_probe}` (found)\n --> Couplet.antt:{i}:1\n")
+                    return False, "".join(blocks) + f"found {len(blocks)} errors", 0
+                if "couplet-unique-" in text:
+                    return False, errors(text, "couplet-unique").replace("refused", "at `res_r` = 1, `res_s` = 0"), 0
+                if "couplet-confirm" in text:
+                    return True, "", 0
+                if "couplet-full-" in text:
+                    return full_reply(text)
+                return True, "", 0
+
+            with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)):
+                with patch.object(c, "bazel_build", build), patch.object(c, "build_witness", return_value={"1": "accepted", "0": "accepted"}):
+                    with patch.object(c, "check_keep") as keep_mock:
+                        report = c.check_crate(c.HERE / "cases/bigger_weak", witness=False, log=lambda _: None, ledger=ledger)
+            return report["functions"][0], builds, keep_mock
+
+        entry, builds, _ = run_case("Lift {0, 𝓁} (in_x ≤ res_r)", lambda _: (True, "", 0))
+        self.assertFalse(any("couplet-full-" in b for b in builds))
+        self.assertTrue(entry["hash"].startswith("full-") and len(entry["hash"]) == 21)
+
+        def good_full(text):
+            line = next(i for i, l in enumerate(text.splitlines(), 1) if l.startswith("couplet-full-"))
+            return False, f"error: this hole needs `Unit × Lift {{0, 𝓁}} (couplet_in_0 ≤ couplet_res)`\n --> Couplet.antt:{line}:1\nfound 1 error", 0
+
+        entry, builds, _ = run_case("Lift {0, 𝓁} …[10 bytes]…", good_full)
+        self.assertTrue(any("couplet-full-" in b for b in builds))
+        self.assertEqual(entry["contract"], "Unit × Lift {0, 𝓁} (couplet_in_0 ≤ couplet_res)")
+        self.assertTrue(entry["hash"].startswith("full-") and len(entry["hash"]) == 21)
+        self.assertNotIn("hash_error", entry)
+
+        for label, bad_full in (
+            ("timeout", lambda _: (False, "TIMEOUT after 1 s\n", 0)),
+            ("broken", lambda _: (False, "crash", 0)),
+            ("bad_text", lambda text: (False, f"error: this hole needs `cut: x`\n --> Couplet.antt:{next(i for i, l in enumerate(text.splitlines(), 1) if l.startswith('couplet-full-'))}:1\nfound 1 error", 0)),
+        ):
+            with self.subTest(label=label):
+                crate_key = f"{c.module_path(c.HERE / 'cases/bigger_weak')}:bigger"
+                entry, _, keep_mock = run_case(None, bad_full, ledger={crate_key: {"hash": "full-0000000000000000", "keep": "result"}})
+                self.assertEqual(entry["verdict"], "loose")
+                self.assertIsNone(entry["hash"])
+                self.assertEqual(entry["contract"], "requires: Unit\nensures: None")
+                self.assertTrue(entry["hash_error"] and "\n" not in entry["hash_error"])
+                keep_mock.assert_not_called()

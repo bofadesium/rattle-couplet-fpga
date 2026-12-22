@@ -82,7 +82,8 @@ for a [working CI example](examples/ci.sh).
 
 `accept` records the contract in `couplet.ledger.json` (or the path in `COUPLET_LEDGER`). The function
 shows as FREE VERSE until its contract changes, then as REVISED. Write `crate/path:inner::name` when a name
-is in more than one crate.
+is in more than one crate. The hash covers the full contract. Entries saved by an older Couplet show as
+REVISED until you accept them again.
 
 A mistake, like a wrong path or a folder that isn't a crate, stops Couplet with one line that says what to
 type instead. Colors turn off when the output isn't a terminal or when `NO_COLOR` is set. A

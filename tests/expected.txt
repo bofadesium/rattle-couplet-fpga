@@ -35,3 +35,5 @@ cases/slices exact_size tight
 cases/slices long_prefix unknown
 cases/keep_match match_about loose
 cases/keep_match_old match_about loose
+cases/long_contract long_fn loose
+cases/long_contract very_long_fn loose
