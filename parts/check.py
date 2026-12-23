@@ -43,7 +43,11 @@ def load(name):
     folder = HERE / name
     try:
         part = tomllib.loads((folder / "part.toml").read_text())
-        part["name"], part["author"], part["refuse"]  # a KeyError names what is missing
+        part["name"], part["author"]  # a KeyError names what is missing
+        for broken in part["refuse"]:
+            broken["name"], broken["change"], broken["to"]
+        if (folder / "original.sv").exists():
+            part["original_differs"]
         names = [part["module"], *part["operations"], *part["inputs"].values()]
         for group in (part["words"], part["flags"]):
             names += [*group, *group.values()]
@@ -89,18 +93,20 @@ def side_by_side(part):
 def compare(part, design, label):
     """Asks Yosys about each operation and output. Returns {"add overflow": None or an (a, b) that differs}."""
     work = WORK / part["key"] / label
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
     try:
-        shutil.copyfile(design, work / "design.sv")
-        shutil.copyfile(part["folder"] / "reference.sv", work / "reference.sv")
+        theirs, proven = design.read_bytes(), (part["folder"] / "reference.sv").read_bytes()
     except OSError as error:
         raise Stop(f"can't read {error.filename}: {error.strerror}")
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "design.sv").write_bytes(theirs)
+    (work / "reference.sv").write_bytes(proven)
     (work / "compare.sv").write_text(side_by_side(part))
     script = [
         "read_verilog -sv design.sv reference.sv compare.sv",
         "hierarchy -check -top COMPARE",
-        "proc; flatten; opt; memory; check -assert",
+        "proc -norom -noopt; flatten; memory",
+        "setundef -undef",  # sat reads a floating wire (z) as 0. As an unknown (x) it never counts as the same.
+        "opt -keepdc; check -assert",
         "select -assert-none t:$*ff* t:$*latch* t:$mem*",  # a part with a memory needs another kind of check
     ]
     cases = [(code, op, field) for code, op in enumerate(part["operations"]) for field in part["outputs"]]
@@ -166,7 +172,7 @@ def check_original(part):
 
 
 def find_antt():
-    antt = Path(os.environ.get("ANTT") or HERE.parents[3] / "antt").resolve()
+    antt = Path(os.environ.get("ANTT") or HERE / "../../../../antt").resolve()
     if not all((antt / "target/release" / tool).is_file() for tool in ("antt", "antt-core")):
         raise Stop(
             f"--proofs needs AnTT, and it isn't built in {antt}. Set ANTT to the antt folder of a Rattle "

@@ -9,7 +9,8 @@ design that did.
 parts/check.py
 ```
 
-It needs Python 3.11 and Yosys (`apt install yosys` or `brew install yosys`), and no Rattle. It takes a few seconds.
+It needs Python 3.11 and Yosys (`apt install yosys` or `brew install yosys`, tested on 0.33 and 0.72), and no
+Rattle. It takes a few seconds.
 
 | Part | Author | What it does | What the check found in the original |
 |---|---|---|---|
@@ -58,8 +59,8 @@ Write a version of a part, or have Copilot draft one. Then ask:
 parts/check.py calculator_alu --try my_alu.sv
 ```
 
-It says "the same", or names the output that's wrong and one input that shows it. Who wrote the draft doesn't
-matter. The check decides.
+It says "the same", or names the output that's wrong and one input that shows it. An output left unknown or
+floating counts as wrong. Who wrote the draft doesn't matter. The check decides.
 
 ## Add or fix a part
 
@@ -71,6 +72,8 @@ matter. The check decides.
 4. List a few broken circuits under `[[refuse]]`. The proofs have to refuse each one.
 5. Run `parts/check.py --proofs your_part`. The first time, it prints `reference.sv` and says where. Copy it in.
 6. Add a row to the table above.
+
+If you change `check.py`, run `python3 parts/test_check.py`. It tries to fool the check with broken drafts.
 
 `--proofs` needs AnTT, which is much quicker to build than the rest of Rattle: about 20 minutes on 4 cores. In the
 `antt` folder of a Rattle checkout, run `cargo build --release -p antt -p antt-core`. If Couplet doesn't sit in
