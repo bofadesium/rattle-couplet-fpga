@@ -1,0 +1,50 @@
+name = "MIPS ALU"
+author = "bofadesium"
+about = "The ALU of a small 15-bit processor. It also gives the answer's sign and size, and says when to branch."
+source = "https://github.com/bofadesium/MIPS-Processor-in-System-Verilog"
+
+module = "ALU"
+bits = 15
+operations = ["store", "add", "subtract", "load", "equal", "greater", "less", "unused"]
+# our name = the design's name
+inputs = { a = "read_data_one", b = "read_data_two", op = "alu_op" }
+words = { result = "alu_result", magnitude = "magnitude" }
+flags = { overflow = "overflow", sign = "sign", zero = "zero" }
+
+# Where original.sv is wrong. It uses add's overflow rule for everything, and never says to branch.
+original_differs = [
+    "store overflow",
+    "subtract overflow",
+    "load overflow",
+    "equal overflow",
+    "equal zero",
+    "greater overflow",
+    "less overflow",
+    "unused overflow",
+]
+
+# Broken circuits that the proofs have to refuse.
+[[refuse]]
+name = "add's rule for subtract"
+change = "(op_is 2) (both signs_differ"
+to = "(op_is 2) (both (flip signs_differ)"
+
+[[refuse]]
+name = "subtract backwards"
+change = "= minus A B in"
+to = "= minus B A in"
+
+[[refuse]]
+name = "greater flipped"
+change = "yes_no (above A B)"
+to = "yes_no (above B A)"
+
+[[refuse]]
+name = "branch never taken"
+change = "zero = both (op_is 4) (same A B)"
+to = "zero = both (op_is 4) (op_is 5)"
+
+[[refuse]]
+name = "magnitude keeps the sign"
+change = "(minus (number 0) result) result"
+to = "result result"

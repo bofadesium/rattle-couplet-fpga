@@ -1,0 +1,65 @@
+-- The small language that every part's reference circuit is written in.
+-- `word` and `bit` say what each piece does. check.py writes the same pieces in Verilog.
+from Prim.Native.Nat use ℕ, zero, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+from native.Nat use mod-lt
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌, ◌||◌
+
+mutual
+  -- A bundle of wires, read as a number. A and B are the part's two inputs.
+  pub data Word : Type 0 where
+    A B : Word
+    number : ℕ → Word
+    plus minus : Word → Word → Word
+    pick : Bit → Word → Word → Word
+
+  -- One wire. op_is asks which operation is selected, and top is a word's highest bit.
+  pub data Bit : Type 0 where
+    op_is : ℕ → Bit
+    top : Word → Bit
+    same above : Word → Word → Bit
+    both either differ : Bit → Bit → Bit
+    flip : Bit → Bit
+
+pub record Inputs : Type 0 where
+  pub op : ℕ
+  pub a : ℕ
+  pub b : ℕ
+
+-- m is how many numbers the wires can spell: 64 for six wires, 32768 for fifteen.
+unfoldable mutual
+  pub word : ℕ → Word → Inputs → ℕ
+  word m A i = i.a
+  word m B i = i.b
+  word m (number n) i = n % m
+  word m (plus x y) i = (word m x i + word m y i) % m
+  word m (minus x y) i = (word m x i + (m - word m y i)) % m
+  word m (pick c x y) i = cond (bit m c i) (word m x i) (word m y i)
+
+  pub bit : ℕ → Bit → Inputs → Bool
+  bit m (op_is n) i = eqb i.op n
+  bit m (top x) i = leb (m / 2) (word m x i)
+  bit m (same x y) i = eqb (word m x i) (word m y i)
+  bit m (above x y) i = ltb (word m y i) (word m x i)
+  bit m (both p q) i = bit m p i && bit m q i
+  bit m (either p q) i = bit m p i || bit m q i
+  bit m (differ p q) i = not (beq (bit m p i) (bit m q i))
+  bit m (flip p) i = not (bit m p i)
+
+-- 1 for yes, 0 for no
+unfoldable pub yes_no : Bit → Word
+yes_no p = pick p (number 1) (number 0)
+
+either_fits : (p : Bool) (m x y : ℕ) → x < m → y < m → cond p x y < m
+either_fits true m x y hx hy = hx
+either_fits false m x y hx hy = hy
+
+-- When A and B fit on the wires, so does every word.
+pub fits : (m : ℕ) (w : Word) (i : Inputs) → zero < m → i.a < m → i.b < m → word m w i < m
+unfolding word
+fits m A i h ha hb = ha
+fits m B i h ha hb = hb
+fits m (number n) i h ha hb = mod-lt n h
+fits m (plus x y) i h ha hb = mod-lt _ h
+fits m (minus x y) i h ha hb = mod-lt _ h
+fits m (pick c x y) i h ha hb = either_fits (bit m c i) m _ _ (fits m x i h ha hb) (fits m y i h ha hb)

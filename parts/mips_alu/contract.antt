@@ -1,0 +1,332 @@
+-- What the MIPS processor's ALU has to answer, and a circuit that always answers it.
+-- Part 1 is the promise and part 2 the circuit. Read those. AnTT checks that they fit.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌<◌ as ◌<ₙ◌
+from parts.Circuit use
+    A, B, Bit, Inputs, Word, above, bit, both, differ, either, fits, flip, minus, number, op_is, pick,
+    plus, same, top, word, yes_no
+from native.Bool use eqb, leb, ltb
+from native.Decide use dec_lt, ℕ_discrete
+from native.Int use
+    division, linear, nat_abs, neg_of_nat, of_nat, ℤ, ◌%◌ as ◌%ᶻ◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, beq, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ── 1. The contract
+
+-- the eight values of alu_op, 0 to 7, in order
+data Op : Type 0 where
+  store add subtract load equal greater less unused : Op
+
+-- The five outputs. result and magnitude are fifteen bits, as a number from 0 to 32767.
+record Answer : Type 0 where
+  result : ℕ
+  overflow : Bool
+  sign : Bool
+  magnitude : ℕ
+  zero : Bool
+
+-- The signed number that fifteen bits stand for: 0 to 16383, then -16384 to -1.
+abbrev value : ℕ → ℤ
+value w = cond (ltb w 16384) (of_nat w) (of_nat w - of_nat 32768)
+
+-- v is the true sum or difference. The result is its last fifteen bits.
+-- overflow is on exactly when v doesn't fit, below -16384 or above 16383.
+record Shows (v : ℤ) (o : Answer) : Type 0 where
+  bits : of_nat o.result ≡ v %ᶻ of_nat 32768
+  flag : (o.overflow ≡ true) ↔ ((v < neg_of_nat 16384) ⊎ (of_nat 16383 < v))
+
+-- A yes or no question. Yes is 1, no is 0, and overflow stays off.
+record Tells (P : Type 0) (o : Answer) : Type 0 where
+  if_so : P → o.result ≡ 1
+  if_not : ¬ P → o.result ≡ 0
+  flag : o.overflow ≡ false
+
+-- Nothing to work out: 0, and overflow stays off.
+record Rests (o : Answer) : Type 0 where
+  nothing : o.result ≡ 0
+  flag : o.overflow ≡ false
+
+-- Greater and less compare the bits as 0 to 32767, and store and load get 0. The design does both.
+abbrev Computes : Op → ℕ → ℕ → Answer → Type 0
+Computes store a b o = Rests o
+Computes add a b o = Shows (value a + value b) o
+Computes subtract a b o = Shows (value a - value b) o
+Computes load a b o = Rests o
+Computes equal a b o = Tells (a ≡ b) o
+Computes greater a b o = Tells (b <ₙ a) o
+Computes less a b o = Tells (a <ₙ b) o
+Computes unused a b o = Rests o
+
+-- sign and magnitude spell the result as a sign and a size.
+-- zero is on exactly when a branch is taken. It goes straight to the program counter,
+-- and nothing else tells the program counter that this is a branch.
+record Contract (op : Op) (a b : ℕ) (o : Answer) : Type 0 where
+  computes : Computes op a b o
+  sign : (o.sign ≡ true) ↔ (value o.result < of_nat 0)
+  magnitude : o.magnitude ≡ nat_abs (value o.result)
+  zero : (o.zero ≡ true) ↔ ((op ≡ equal) × (a ≡ b))
+
+-- ── 2. The circuit, in the pieces that ../Circuit.antt defines
+
+record Circuit : Type 0 where
+  result : Word
+  overflow : Bit
+  sign : Bit
+  magnitude : Word
+  zero : Bit
+
+-- Overflow needs only signs. Adding overflows when A and B agree and the sum doesn't.
+-- Subtracting overflows when A and B differ and the difference doesn't have A's sign.
+circuit : Circuit
+circuit =
+    let sum : Word = plus A B in
+    let difference : Word = minus A B in
+    let signs_differ : Bit = differ (top A) (top B) in
+    let result : Word = pick (op_is 1) sum (
+      pick (op_is 2) difference (
+        pick (op_is 4) (yes_no (same A B)) (
+          pick (op_is 5) (yes_no (above A B)) (pick (op_is 6) (yes_no (above B A)) (number 0))))) in
+    record {
+      result = result;
+      overflow =
+          either (both (op_is 1) (both (flip signs_differ) (differ (top sum) (top A))))
+            (both (op_is 2) (both signs_differ (differ (top difference) (top A))));
+      sign = top result;
+      magnitude = pick (top result) (minus (number 0) result) result;
+      zero = both (op_is 4) (same A B);
+    }
+
+run : Circuit → Inputs → Answer
+run c i = record {
+  result = word 32768 c.result i;
+  overflow = bit 32768 c.overflow i;
+  sign = bit 32768 c.sign i;
+  magnitude = word 32768 c.magnitude i;
+  zero = bit 32768 c.zero i;
+}
+
+code : Op → ℕ
+code store = 0
+code add = 1
+code subtract = 2
+code load = 3
+code equal = 4
+code greater = 5
+code less = 6
+code unused = 7
+
+at : Op → ℕ → ℕ → Inputs
+at op a b = record { op = code op; a = a; b = b }
+
+-- ── 3. The proofs
+
+abbrev Cases : ℕ → Type 0
+Cases w =
+    ((w <ₙ 16384) × (leb 16384 w ≡ false) × (value w ≡ of_nat w))
+    ⊎ ((16383 <ₙ w) × (leb 16384 w ≡ true) × (value w ≡ of_nat w - of_nat 32768))
+
+cases : (w : ℕ) → Cases w
+cases w = grind_qf
+
+abbrev Flag : Bool → ℤ → Type 0
+Flag on v = (on ≡ true) ↔ ((v < neg_of_nat 16384) ⊎ (of_nat 16383 < v))
+
+is_off : {v : ℤ} → neg_of_nat 16384 ≤ v → v ≤ of_nat 16383 → Flag false v
+is_off low high = (λ e. absurd (false≢true e), λ out. absurd (omega (linear, out)))
+
+is_on : {v : ℤ} → (v < neg_of_nat 16384) ⊎ (of_nat 16383 < v) → Flag true v
+is_on out = (λ _. out, λ _. refl)
+
+add_flag : (a b r : ℕ)
+    → a <ₙ 32768
+    → b <ₙ 32768
+    → r ≡ (a +ₙ b) % 32768
+    → Cases a
+    → Cases b
+    → Cases r
+    → Flag
+        (not (not (beq (leb 16384 a) (leb 16384 b))) && not (beq (leb 16384 r) (leb 16384 a))
+          || false)
+        (value a + value b)
+add_flag a b r ha hb hr (inl p) (inl q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+add_flag a b r ha hb hr (inl p) (inl q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inr (omega linear)))
+add_flag a b r ha hb hr (inl p) (inr q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+add_flag a b r ha hb hr (inr p) (inl q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+add_flag a b r ha hb hr (inr p) (inr q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inl (omega linear)))
+add_flag a b r ha hb hr (inr p) (inr q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+
+subtract_flag : (a b r : ℕ)
+    → a <ₙ 32768
+    → b <ₙ 32768
+    → r ≡ (a +ₙ (32768 -ₙ b)) % 32768
+    → Cases a
+    → Cases b
+    → Cases r
+    → Flag
+        (not (beq (leb 16384 a) (leb 16384 b)) && not (beq (leb 16384 r) (leb 16384 a)))
+        (value a - value b)
+subtract_flag a b r ha hb hr (inl p) (inl q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+subtract_flag a b r ha hb hr (inl p) (inr q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+subtract_flag a b r ha hb hr (inl p) (inr q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inr (omega linear)))
+subtract_flag a b r ha hb hr (inr p) (inl q) (inl s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_on (inl (omega linear)))
+subtract_flag a b r ha hb hr (inr p) (inl q) (inr s) =
+    simp (p.1, p.2, q.1, q.2, s.1) (is_off (omega linear) (omega linear))
+subtract_flag a b r ha hb hr (inr p) (inr q) s =
+    simp (p.1, p.2, q.1, q.2) (is_off (omega linear) (omega linear))
+
+computes_right :
+    (op : Op) (a b : ℕ) → a <ₙ 32768 → b <ₙ 32768 → Computes op a b (run circuit (at op a b))
+unfolding run circuit word bit yes_no code at
+computes_right store a b ha hb = record { nothing = refl; flag = refl }
+computes_right add a b ha hb = record {
+  bits = omega (linear, division, cases a, cases b);
+  flag = add_flag a b _ ha hb refl (cases a) (cases b) (cases _);
+}
+computes_right subtract a b ha hb = record {
+  bits = omega (linear, division, cases a, cases b);
+  flag = subtract_flag a b _ ha hb refl (cases a) (cases b) (cases _);
+}
+computes_right load a b ha hb = record { nothing = refl; flag = refl }
+computes_right equal a b ha hb = grind_qf
+computes_right greater a b ha hb = grind_qf
+computes_right less a b ha hb = grind_qf
+computes_right unused a b ha hb = record { nothing = refl; flag = refl }
+
+sign_right : (r : ℕ) → r <ₙ 32768 → (leb 16384 r ≡ true) ↔ (value r < of_nat 0)
+sign_right r hr = by_case (cases r)
+  where
+    by_case : Cases r → (leb 16384 r ≡ true) ↔ (value r < of_nat 0)
+    by_case (inl s) = simp s.1 (λ e. absurd (false≢true e), λ l. absurd (omega (linear, l)))
+    by_case (inr s) = simp s.1 (λ _. omega linear, λ _. refl)
+
+magnitude_right :
+    (r : ℕ) → r <ₙ 32768 → cond (leb 16384 r) ((0 +ₙ (32768 -ₙ r)) % 32768) r ≡ nat_abs (value r)
+magnitude_right r hr = by_case (cases r)
+  where
+    by_case : Cases r → cond (leb 16384 r) ((0 +ₙ (32768 -ₙ r)) % 32768) r ≡ nat_abs (value r)
+    by_case (inl s) = simp (s.1, s.2) (omega linear)
+    by_case (inr s) = simp (s.1, s.2) (omega (linear, division))
+
+zero_right : (op : Op) (a b : ℕ) → ((run circuit (at op a b)).zero ≡ true) ↔ ((op ≡ equal) × (a ≡ b))
+unfolding run circuit word bit code at
+zero_right store a b = grind_qf
+zero_right add a b = grind_qf
+zero_right subtract a b = grind_qf
+zero_right load a b = grind_qf
+zero_right equal a b = grind_qf
+zero_right greater a b = grind_qf
+zero_right less a b = grind_qf
+zero_right unused a b = grind_qf
+
+-- The circuit keeps the contract, for every operation and all fifteen-bit A and B.
+circuit_right : (op : Op) (a b : ℕ) → a <ₙ 32768 → b <ₙ 32768 → Contract op a b (run circuit (at op a b))
+unfolding run circuit word bit at
+circuit_right op a b ha hb =
+    let small : (run circuit (at op a b)).result <ₙ 32768 =
+      fits 32768 circuit.result (at op a b) omega ha hb in
+    record {
+      computes = computes_right op a b ha hb;
+      sign = sign_right _ small;
+      magnitude = magnitude_right _ small;
+      zero = zero_right op a b;
+    }
+
+same_answer : {o₁ o₂ : Answer}
+    → o₁.result ≡ o₂.result
+    → o₁.overflow ≡ o₂.overflow
+    → o₁.sign ≡ o₂.sign
+    → o₁.magnitude ≡ o₂.magnitude
+    → o₁.zero ≡ o₂.zero
+    → o₁ ≡ o₂
+same_answer p q r s t =
+    λ i. record { result = p i; overflow = q i; sign = r i; magnitude = s i; zero = t i }
+
+-- Two flags that are on for the same reason are the same flag.
+same_flag : {P : Type 0} (x y : Bool) → (x ≡ true) ↔ P → (y ≡ true) ↔ P → x ≡ y
+same_flag true true h k = refl
+same_flag true false h k = absurd (false≢true (k.1 (h.0 refl)))
+same_flag false true h k = absurd (false≢true (h.1 (k.0 refl)))
+same_flag false false h k = refl
+
+abbrev Agree : Answer → Answer → Type 0
+Agree o₁ o₂ = (o₁.result ≡ o₂.result) × (o₁.overflow ≡ o₂.overflow)
+
+one_sum : (v : ℤ) (o₁ o₂ : Answer) → Shows v o₁ → Shows v o₂ → Agree o₁ o₂
+one_sum v o₁ o₂ h₁ h₂ = (omega (linear, h₁.bits, h₂.bits), same_flag _ _ h₁.flag h₂.flag)
+
+one_test : {P : Type 0} → Dec P → (o₁ o₂ : Answer) → Tells P o₁ → Tells P o₂ → Agree o₁ o₂
+one_test (yes p) o₁ o₂ h₁ h₂ = (h₁.if_so p ∙ sym (h₂.if_so p), h₁.flag ∙ sym h₂.flag)
+one_test (no n) o₁ o₂ h₁ h₂ = (h₁.if_not n ∙ sym (h₂.if_not n), h₁.flag ∙ sym h₂.flag)
+
+one_rest : (o₁ o₂ : Answer) → Rests o₁ → Rests o₂ → Agree o₁ o₂
+one_rest o₁ o₂ h₁ h₂ = (h₁.nothing ∙ sym h₂.nothing, h₁.flag ∙ sym h₂.flag)
+
+one_computed :
+    (op : Op) (a b : ℕ) (o₁ o₂ : Answer) → Computes op a b o₁ → Computes op a b o₂ → Agree o₁ o₂
+one_computed store a b = one_rest
+one_computed add a b = one_sum _
+one_computed subtract a b = one_sum _
+one_computed load a b = one_rest
+one_computed equal a b = one_test (ℕ_discrete a b)
+one_computed greater a b = one_test (dec_lt b a)
+one_computed less a b = one_test (dec_lt a b)
+one_computed unused a b = one_rest
+
+-- The contract is tight: two answers that both keep it are the same answer.
+one_answer :
+    (op : Op) (a b : ℕ) (o₁ o₂ : Answer) → Contract op a b o₁ → Contract op a b o₂ → o₁ ≡ o₂
+one_answer op a b o₁ o₂ h₁ h₂ =
+    let e : Agree o₁ o₂ = one_computed op a b o₁ o₂ h₁.computes h₂.computes in
+    same_answer e.0 e.1
+      (same_flag _ _ (subst (λ r. (o₁.sign ≡ true) ↔ (value r < of_nat 0)) e.0 h₁.sign) h₂.sign)
+      (h₁.magnitude ∙ ap (λ r. nat_abs (value r)) e.0 ∙ sym h₂.magnitude)
+      (same_flag _ _ h₁.zero h₂.zero)
+
+-- So an answer keeps the contract exactly when it is the circuit's answer.
+-- To hold a design to the contract, it is enough to compare it with the circuit.
+right_iff_same : (op : Op) (a b : ℕ) (o : Answer)
+    → a <ₙ 32768
+    → b <ₙ 32768
+    → Contract op a b o ↔ (o ≡ run circuit (at op a b))
+right_iff_same op a b o ha hb =
+    let right : Contract op a b (run circuit (at op a b)) = circuit_right op a b ha hb in
+    (λ h. one_answer op a b _ _ h right, λ e. subst (Contract op a b) (sym e) right)
+
+op_of : ℕ → Op
+op_of c = cond (eqb c 0) store (
+    cond (eqb c 1) add (
+      cond (eqb c 2) subtract (
+        cond (eqb c 3) load
+          (cond (eqb c 4) equal (cond (eqb c 5) greater (cond (eqb c 6) less unused))))))
+
+-- The three alu_op wires always spell one of the eight operations.
+every_code : (c : ℕ) → c <ₙ 8 → code (op_of c) ≡ c
+unfolding code op_of
+every_code c h = grind_qf
+
+-- ── 4. What original.sv answers to 15 - 30
+
+-- The right number, -15, but with overflow on. -15 fits, so this breaks the contract.
+original_answer : Answer
+original_answer = record {
+  result = 32753;
+  overflow = true;
+  sign = true;
+  magnitude = 15;
+  zero = false;
+}
+
+original_breaks_it : ¬ Contract subtract 15 30 original_answer
+unfolding original_answer
+original_breaks_it h = absurd (omega (linear, h.computes.flag.0 refl))

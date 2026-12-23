@@ -1,0 +1,38 @@
+name = "Calculator ALU"
+author = "bofadesium"
+about = "Adds, subtracts and compares two 6-bit numbers. A light warns when the answer didn't fit."
+
+module = "lab9ALU"
+bits = 6
+operations = ["add", "subtract", "unused_2", "unused_3", "equal", "greater", "less", "a_is_zero"]
+# our name = the design's name
+inputs = { a = "A", b = "B", op = "operation" }
+words = { result = "result" }
+flags = { overflow = "overflow" }
+
+# Where original.sv is wrong. It uses the light's addition rule for everything.
+original_differs = [
+    "subtract overflow",
+    "unused_2 overflow",
+    "unused_3 overflow",
+    "equal overflow",
+    "greater overflow",
+    "less overflow",
+    "a_is_zero overflow",
+]
+
+# Broken circuits that the proofs have to refuse.
+[[refuse]]
+name = "add's rule for subtract"
+change = "(op_is 1) (both signs_differ"
+to = "(op_is 1) (both (flip signs_differ)"
+
+[[refuse]]
+name = "subtract backwards"
+change = "= minus A B in"
+to = "= minus B A in"
+
+[[refuse]]
+name = "greater flipped"
+change = "yes_no (above A B)"
+to = "yes_no (above B A)"
