@@ -5,9 +5,9 @@ The report goes to stdout, even when a verdict makes the command fail.
 
 | Exit | When |
 | --- | --- |
-| 2 | A command error, a skipped crate, DRAFT or WRITER'S BLOCK |
+| 2 | A command error, a skipped crate, DRAFT, WRITER'S BLOCK, or a public function Couplet didn't read |
 | 1 | COUPLET or REVISED |
-| 0 | Only ONE-LINER or FREE VERSE, or no public functions |
+| 0 | Only ONE-LINER or FREE VERSE, or nothing to check |
 
 The highest code wins. REVISED means the old acceptance no longer covers the loose contract.
 `--no-fail` gives every verdict exit 0. A skipped crate or command error still exits 2.
@@ -29,12 +29,29 @@ even on failure. The script saves the status before reading the report, prints t
 functions that need attention and returns the same status. It uses `--no-witness`
 to leave witness details out of the report.
 
+## As a gate for other people's crates
+
+Couplet judges the contract, not the person who wrote it. If a crate comes from someone you don't know:
+
+- Run Couplet in a sandbox, and write your own `BUILD.bazel`. A build file can run commands. Couplet stops on one
+  that picks its own files, leaves proofs out, or could mean something else in the folder of Couplet's copy.
+- Point `COUPLET_LEDGER` at a file you control. An author can accept their own loose contract.
+- Pass only on ONE-LINER, or on FREE VERSE from your own ledger. Count DRAFT, `unread_public` above 0, a
+  crash, a timeout and an empty `functions` array as not checked, never as a pass. Exit 0 can mean that
+  there was nothing to check, and `--no-fail` always hides the verdict from the exit code.
+- FREE VERSE covers the crate's own files. If a crate or an AnTT library it depends on changes, accept again.
+
 ## Schema 1
 
 `schema_version` is the number 1. `version` is Couplet's version string.
 `exit_code` is the integer the command returns, including the effect of `--no-fail`.
 `crates` is an array. Each crate has a path in `crate` and a `functions` array.
 A skipped crate has `skipped` with a reason and an empty array. A crate error uses `error`.
+A checked crate has `unread_public`, the number of public functions in its `src/` that aren't in `functions`:
+those in a `mod` block, a trait, an impl that is generic or of a trait, or a file the crate doesn't declare. A macro call
+outside a function body counts as one, and so does a derive that isn't Rattle's, since either may write a
+function. The count can be too high. It leaves out functions that `pub use` passes on from another crate: check
+those in the crate they come from.
 A checked crate includes its Bazel `target` and elapsed `seconds`. Look for `final_build`
 (`passed` or `FAILED`) when Couplet reached the final build, or `log` for a failed probe.
 
@@ -42,16 +59,18 @@ Each function has a `function` path, a plain `verdict` and a display `name`, eve
 
 | verdict | name | Details |
 | --- | --- | --- |
-| `tight` | ONE-LINER | `strategy` names the uniqueness proof. |
-| `loose` | COUPLET | `strategy` and `counterexample` show how two results pass. |
-| `accepted` | FREE VERSE | Same as loose, plus the reason in `why`. |
+| `tight` | ONE-LINER | `strategy` names the uniqueness proof. `allowed_input` is one input AnTT confirmed `requires` allows; it's left out when there is no `requires`. |
+| `loose` | COUPLET | `strategy` and `counterexample` show how two results pass. `keep_error` appears if a ledger `keep` failed. |
+| `accepted` | FREE VERSE | Same as loose, plus the reason in `why`, and `keep` if accepted with `--keep`. |
 | `changed` | REVISED | Same as loose, plus the change in `why`. |
 | `unknown` | DRAFT | `why` explains the `reason` code below. |
 | `impossible` | WRITER'S BLOCK | `strategy` and `why`, with an input in `example` unless no input is allowed. |
 
-DRAFT has one of four reasons. `unsupported` means Couplet can't read or check this signature
+DRAFT has one of five reasons. `unsupported` means Couplet can't read or check this signature
 or contract. `build` means a build failed or didn't give a usable answer. `timeout` means a build
-ran out of time. `undecided` means the checks ran without settling the question.
+ran out of time. `undecided` means the checks ran without settling the question. `no_input` means at most one result
+passes, but Couplet found no input that `requires` allows, so the promise may cover nothing;
+`allowed_input` is `null` there. It isn't a pass.
 
 A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers,
 booleans are the strings `"true"` and `"false"`, and structs are objects keyed by field.
@@ -59,8 +78,12 @@ A byte slice is an array of integers from 0 to 255.
 When requested, `witness` maps each printed result to `accepted` or `refused` for the patched body.
 COUPLET requires the confirming lemma and both verified bodies, even with `--no-witness`.
 
-A function can also have the computed `contract`, its `hash`, notes on `strategies` tried and an
-`existence` note. Use `verdict` for the decision. Ignore fields you don't recognize.
+A function can also have `contract`, its `hash`, `hash_error`, notes on `strategies` tried and an
+`existence` note. `contract` is the full unfolded contract when Couplet could read it whole, or what
+the probe printed when it couldn't. `hash` is `full2-` followed by 32 hex digits of SHA-256, or `null` if
+the contract couldn't be read whole (`hash_error` gives one line on why). It covers the full contract, the
+signature's types, and the crate's files that can change what the contract means, not other crates.
+Use `verdict` for the decision. Ignore fields you don't recognize.
 
 `work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one
 checked crate. Both use the same entries as stdout.

@@ -169,6 +169,11 @@ failed on `3 ≤ length [x]`. It never tried a slice long enough to meet the `re
 contract on a function that needs a slice of two or more bytes can come back DRAFT instead of COUPLET.
 Run 5 was stopped here.
 
+**Correction, 2026-12-22.** The reason above is wrong about the lengths. Couplet also tried slices of 2, 8, 16
+and 32 bytes. For each one, the two answers it tried were the empty slice and the whole input. The one-byte and
+two-byte inputs are too short for `requires`, and from 8 bytes up the whole input is too long for `ensures`.
+Commit a6f32ea adds a one-byte answer, and an input of three bytes.
+
 **What happened next.** This pre-test found a limit in Couplet. The 20 functions were frozen first
 (commit badfdb8), unchanged. Then Couplet was fixed, before any contract samples existed: commit a6f32ea
 tries slices long enough to meet a literal length bound in `requires`, up to 96 bytes. Couplet had not been

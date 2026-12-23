@@ -3,12 +3,13 @@
 import collections, re, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
-from couplet import ROOT, read_crate, root_file
+from couplet import ROOT, read_crate
 
 reasons, checkable, crates = collections.Counter(), [], 0
 for top in ["tests/programs", "examples", "tests/first_programs"]:
     for build in sorted((ROOT / top).rglob("BUILD.bazel")):
-        d, root = build.parent, root_file(build.parent)
+        d = build.parent
+        root = next((r for r in (d / "src/lib.rt", d / "src/main.rt") if r.exists()), None)
         if not root or not re.search(r"(rattle_library|rattle_binary|program_test)\(\s*name", build.read_text()):
             continue
         crates += 1

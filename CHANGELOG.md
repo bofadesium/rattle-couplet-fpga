@@ -2,6 +2,51 @@
 
 One line per release: what Couplet can now check, and what it found.
 
+## Unreleased
+
+Couplet reads byte slices now. It also stops calling some contracts tight that weren't.
+
+What it can do:
+- `&[u8]` as a parameter or a result. It finds zlib's `match8`, `match16`, `match32`, `match_about` and
+  `extend_match` loose.
+- `--private` checks helpers inside a crate. It finds zlib's `header::same_run` loose.
+- `strengthen` tries one extra condition on a contract without touching the crate.
+- `accept --keep` holds one part of a loose contract fixed, and proves it again on every check.
+
+ONE-LINERs that were wrong before:
+- A struct with the same name elsewhere in the file, or `u8` renamed to another type. Now Rattle checks each
+  type and AnTT checks each field list.
+- A `src/lib.rt` or module file that Rattle never compiles.
+- A function only the test build has, or one inside an AnTT comment. Now Rattle checks each signature too.
+- A `requires` no input can meet. Now a ONE-LINER with a `requires` needs one input AnTT confirms is allowed.
+  Without one it is a DRAFT.
+- A `spec` clause, or one about memory or IO, beside a plain `ensures`. Those are DRAFT now.
+
+Note, 2026-12-22: that last one changes a published verdict. `clauses::quiet` was ONE-LINER since 0.1.0 and is DRAFT now,
+because its `spec` clause can take the place of its `ensures`. Of the 26 functions behind the 0.6.0 numbers, 22 are
+ONE-LINER, 2 COUPLET and 2 DRAFT. The older entries below stay as they were.
+
+The ledger:
+- The hash covers the whole contract, the signature, and the crate's source, specs and build file. A changed
+  spec shows REVISED.
+- Any edit in `src/` shows REVISED too, even inside a function body. The line says when the contract's own text
+  is the same.
+- Entries saved by an older Couplet show REVISED until you accept them again.
+
+Crates from other people:
+- Couplet stops on a build file with more than one target, hand-set sources, unproved modules or axioms, or
+  anything but plain values. It stops on links that leave the crate, except to Rattle's own `third_party`.
+- `check` now exits 2 when a public function goes unread, and prints how many. A gate that passed before can fail.
+
+Reading failed builds, from [pull request 3](https://github.com/notrabbits/rattle-couplet/pull/3):
+- An error that Rattle reports twice, once for the crate and once for its tests, counts as one.
+- A type AnTT cuts short no longer stops the run.
+
+What it can't do yet: see definitions change in other crates, or prove that an answer exists at every input
+unless the function is `#[total]`.
+
+## Releases
+
 - 0.1.0: unsigned-integer functions (u8 to u64); found 4 weak test contracts loose and, in real code,
   `tests/programs/by_hand/clauses::small` (`result < 5`) loose; 7 real contracts tight.
 - 0.2.0: bool and usize results and parameters (bool via a grind strategy, counterexamples by trying true
