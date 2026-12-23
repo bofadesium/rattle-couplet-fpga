@@ -72,16 +72,44 @@ doesn't fit. AnTT checked these proofs:
 
 The last one is why the light matters. Check only the result and this ALU looks perfect.
 
-To check the proofs again, build AnTT (17 minutes on 4 cores) and point the script at it:
+## Check the numbers yourself
+
+**The count** needs Icarus Verilog, and no Yosys or Rattle. It runs the ALU on every input and compares it
+with the reference's answers:
 
 ```
-cargo build --release -p antt -p antt-core      # in the antt folder of a Rattle checkout
-ANTT=/path/to/rattle/antt fpga/lab9/spec/check.sh
+git clone -b fpga-lab9 https://github.com/bofadesium/rattle-couplet-fpga calculator
+cd calculator/fpga/lab9
+iverilog -g2012 -s ALU_CHECK -o alu_check rtl/lab9ALU.sv check/ALU_CHECK.sv
+vvp -n alu_check
 ```
 
-It takes about seven seconds. Both of AnTT's kernels have to accept the proofs, with no axioms. Three
-broken references have to be refused, one of them with the lab's overflow rule. The table has to come out
-the same.
+Icarus warns about line 36 of the ALU, which doesn't affect the count. Two of the lines it prints:
+
+```
+SUMMARY cases=32768 result=0 overflow_add=0 overflow_sub=2048 overflow_compare=4096 overflow_unused_ops=2048
+SUMMARY subtract_light_off_but_wrong=1024 subtract_light_on_but_right=1024
+```
+
+Every number after `cases` counts places where the ALU and the reference differ. No answer differs. The
+light differs on 2,048 of the 4,096 subtractions, and the second line splits them in half. It also differs
+on comparisons and unused codes, where the contract keeps it off.
+
+**The proof** needs AnTT. Build it in the `antt` folder of a [Rattle](https://github.com/anthropics/rattle)
+checkout, which takes about half an hour on 4 cores:
+
+```
+cargo build --release -p antt -p antt-core
+```
+
+Then, from `fpga/lab9` again, run the check. It takes under a minute:
+
+```
+ANTT=/path/to/rattle/antt spec/check.sh
+```
+
+Both of AnTT's kernels have to accept the proofs, with no axioms. Three broken references have to be
+refused, one of them with the lab's overflow rule. The table that the count reads has to come out the same.
 
 ## What this doesn't show
 
