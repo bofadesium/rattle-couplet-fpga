@@ -5996,7 +5996,7 @@ def accept(fn, reason, keep=None):
 
 # ---------------------------------------------------------------- output
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 # plain key: (poetic name, plain name, default color). Listed worst first, the order of the report.
 VERDICTS = {
