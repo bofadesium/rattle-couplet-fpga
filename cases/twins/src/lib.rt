@@ -1,0 +1,39 @@
+// Two things with one name. Couplet reads names, so Rattle has to say which of the two each one is.
+#![targets("x86_64-linux")]
+
+mod clocks;
+pub use clocks::*;
+// The star only brings what has no name out here yet. So these two aren't the ones that `clocks` calls Dial and Step.
+pub use clocks::Rounded as Dial;
+pub use clocks::Small as Step;
+
+// What a contract sees of this Dial is the hour, so it doesn't tell 60 minutes from 119.
+pub fn dial() -> Dial
+    ensures { result.n ≡ 1 }
+{ Dial { n: 119 } }
+
+// This Step has a u8 in it, so the sum always fits. With the other one it wouldn't.
+pub fn next(s: Step) -> u16
+    ensures { result ≡ s.n + 1 }
+{ s.n as u16 + 1 }
+
+// This one has no twin.
+pub fn hand(h: Hand) -> u8
+    ensures { result ≡ h.n }
+{ h.n }
+
+// In the name of a block Rattle leaves out the `_` in front. So these two blocks share a name, and the second one gets a number.
+pub struct _Shelf { pub size: u8 }
+impl _Shelf {
+    pub fn room(n: u8) -> u8
+        ensures { result ≡ n }
+    { n }
+}
+
+pub struct Shelf { pub size: u8 }
+impl Shelf {
+    // Loose, and the other one isn't.
+    pub fn room(n: u8) -> u8
+        ensures { n ≤ result }
+    { n }
+}

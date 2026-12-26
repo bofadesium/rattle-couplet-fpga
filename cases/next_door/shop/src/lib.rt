@@ -1,0 +1,154 @@
+// Functions on types from the crate next door.
+#![targets("x86_64-linux")]
+
+pub mod desk;
+
+use house::Move;
+use house::shapes::Line;
+ghost { from Rattle.house.types use Left, Right };
+
+#[derive(Clone, Copy)]
+pub struct Tag { pub id: u16 }
+#[derive(Clone, Copy)]
+pub struct Cart { pub first: Move, pub full: bool }
+
+pub fn back(m: Move) -> Move
+    ensures { (result.at ≡ m.by) × (result.by ≡ m.at) }
+{ house::flip(m) }
+
+pub fn back_weak(m: Move) -> Move
+    ensures { result.at ≡ m.by }
+{ house::flip(m) }
+
+pub fn start(l: Line) -> Move
+    ensures { result ≡ l.first }
+{ l.first }
+
+pub fn turn(s: house::Side) -> house::Side
+    ensures { elim s [ Left ↦ result ≡ Right 0 | Right k ↦ result ≡ Left ] }
+{ match s { house::Side::Left => house::Side::Right(0), house::Side::Right(_) => house::Side::Left } }
+
+pub fn turn_weak(s: house::Side) -> house::Side
+    ensures { elim s [ Left ↦ elim result [ Left ↦ ⊥ | Right k ↦ ⊤ ] | Right k ↦ result ≡ Left ] }
+{ match s { house::Side::Left => house::Side::Right(0), house::Side::Right(_) => house::Side::Left } }
+
+pub fn deep(d: house::Deep) -> u32
+    ensures { result ≡ d.x }
+{ d.x }
+
+pub fn load(c: Cart) -> Move
+    ensures { result ≡ c.first }
+{ c.first }
+
+pub fn count_weak(ms: &[Move]) -> usize
+    ensures { result ≤ length ms.now }
+{ 0 }
+
+pub fn take_kept(k: house::Kept) -> u8
+    ensures { result ≤ k.lo }
+{ match k { house::Kept { lo } => lo } }
+
+// Only right because the number in a Wrap stays below 65536.
+pub fn fits(w: house::Wrap) -> u16
+    ensures { (result ≡ w.field-0) ⊎ (result ≡ w.field-0 + 65536) }
+{ w.0 }
+
+// No u8 is one more than 255.
+pub fn next(m: Move) -> Move
+    ensures { result ≡ record { at = m.at + 1; by = 0 } }
+{ loop {} }
+
+// The Tag next door has a u8, the one here a u16. Couplet can't tell them apart by name.
+pub fn tag(t: house::Tag) -> u8
+    ensures { result ≡ t.id }
+{ t.id }
+
+// The same inside another type.
+pub fn boxed(b: house::Boxed) -> u8
+    ensures { result ≡ b.n }
+{ b.n }
+
+pub fn own_tag(t: Tag) -> u16
+    ensures { result ≡ t.id }
+{ t.id }
+
+// Nobody here can look into it, or make one. So Couplet can't show that there is an answer.
+pub fn sealed(s: house::Sealed) -> house::Sealed
+    ensures { result ≡ s }
+{ s }
+
+// Here Rattle's own proof says that there is one.
+#[total]
+pub fn sealed_total(s: house::Sealed) -> house::Sealed
+    ensures { result ≡ s }
+{ s }
+
+// Loose for any of them.
+pub fn stamp_weak(s: &house::Sealed, n: u8) -> u8
+    ensures { n ≤ result }
+{ n }
+
+// What a contract sees of a Clock is the hour, and not the field.
+#[total]
+pub fn pass(c: house::Clock) -> house::Clock
+    ensures { result ≡ c }
+{ c }
+
+pub fn bell_weak(c: &house::Clock, n: u8) -> u8
+    ensures { n ≤ result }
+{ n }
+
+// To the contract, 60 and 119 minutes are the same watch. A person can tell them apart.
+#[total]
+pub fn watch() -> house::Watch
+    ensures { result.clock ≡ 1 }
+{ house::Watch::new(119) }
+
+// To the contract, every counter is the same.
+#[total]
+pub fn counter(n: u8) -> house::Counter
+    ensures { ⊤ }
+{ house::Counter::new(n) }
+
+// AnTT confirms what's in a Stamp, so the contract sees all of it.
+#[total]
+pub fn stamp(s: house::Stamp) -> house::Stamp
+    ensures { result ≡ s }
+{ s }
+
+// 60 and 119 minutes are the same to these two, and to a person they aren't.
+#[total]
+pub fn wall(n: u8) -> house::Wall
+    ensures { (result.n ≡ n) × (result.dial ≡ 1) }
+{ house::Wall::new(n, 119) }
+
+#[total]
+pub fn dial(d: house::Dial) -> house::Dial
+    ensures { result ≡ d }
+{ d }
+
+// Loose for any dial. One that only comes in does no harm.
+pub fn dial_weak(d: &house::Dial, n: u8) -> u8
+    ensures { n ≤ result }
+{ n }
+
+// Nor does this one say how bright the lamp is.
+#[total]
+pub fn lamp(n: u8) -> house::Lamp
+    ensures { result.n ≡ n }
+{ house::Lamp::new(n, 200) }
+
+// Its own name is Hidden, and Couplet doesn't follow the other one.
+pub fn shown(s: house::Shown) -> u8
+    ensures { result ≡ s.x }
+{ s.x }
+
+// `house` has two Suns, and out here the name is the one that a macro made. A contract doesn't tell 60 minutes on it from 119.
+pub fn sun() -> house::Sun
+    ensures { result.n ≡ 1 }
+{ house::Sun { n: 119 } }
+
+// And two Moons. This one has a u8 in it, so the sum always fits.
+pub fn moon(m: house::Moon) -> u16
+    ensures { result ≡ m.n + 1 }
+{ m.n as u16 + 1 }

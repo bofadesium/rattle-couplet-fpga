@@ -1,0 +1,73 @@
+#![targets("x86_64-linux")]
+
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub struct Pair { pub lo: u8, pub hi: u8 }
+pub struct Kept { pub lo: u8, pub on: bool }
+#[derive(Clone, Copy)]
+pub enum Step { Stay, Go(u8) }
+pub struct Bag { pub items: Vec<u8>, pub on: bool }
+
+pub fn at_most(xs: &[Pair]) -> usize
+    ensures { result ≤ length xs.now }
+{ 0 }
+
+pub fn first_low(xs: &[Pair]) -> u8
+    ensures { elim xs.now [ [] ↦ ⊤ | p ∷ rest ↦ result ≡ p.lo ] }
+{ match xs { [] => 0, [p, ..] => p.lo } }
+
+pub fn first(xs: &[Pair]) -> Option<Pair>
+    requires { 1 ≤ length xs.now }
+    ensures { elim result [ None ↦ ⊥ | Some p ↦ p.lo ≤ 9 ] }
+{ Some(Pair { lo: 0, hi: 0 }) }
+
+pub fn some<'a>(xs: &'a [Pair]) -> &'a [Pair]
+    ensures { length result.now ≤ length xs.now }
+{ xs }
+
+pub fn keep_length(xs: &mut [Pair])
+    ensures { length xs.new ≡ length xs.old }
+{ }
+
+pub fn keep_count(xs: &mut [Kept]) -> bool
+    ensures { result ≡ true }
+{ true }
+
+pub fn steps(xs: &[Step]) -> Vec<Step>
+    ensures { length result ≤ 1 }
+{ Vec::new() }
+
+pub fn rows(xs: &[[u8; 2]]) -> bool
+    requires { 1 ≤ length xs.now }
+    ensures { ⊤ }
+{ true }
+
+pub fn words(xs: &[&[u8]]) -> usize
+    requires { 1 ≤ length xs.now }
+    ensures { result ≤ 1 }
+{ 0 }
+
+pub fn texts(xs: &[&str]) -> usize
+    requires { 1 ≤ length xs.now }
+    ensures { result ≤ 1 }
+{ 0 }
+
+pub fn heaps(xs: &[Vec<u8>]) -> usize
+    requires { 1 ≤ length xs.now }
+    ensures { result ≤ 1 }
+{ 0 }
+
+pub fn maybe(x: Option<Vec<u8>>) -> usize
+    requires { elim x [ None ↦ ⊥ | Some v ↦ 1 ≤ length v ] }
+    ensures { result ≤ 1 }
+{ 0 }
+
+pub fn bag(b: &Bag) -> usize
+    requires { 1 ≤ length b.now.items }
+    ensures { result ≤ length b.now.items }
+{ 0 }
+
+pub const fn small(x: u8) -> u8
+    ensures { result ≤ x }
+{ 0 }

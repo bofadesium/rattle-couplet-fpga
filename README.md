@@ -198,12 +198,15 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ./couplet check --json ...              # machine-readable output
 ./couplet check --no-fail ...           # report verdicts without failing on them
 ./couplet check --no-witness ...        # hide witness details in the report
+./couplet check --minutes 30 ...        # time for each crate, 10 minutes if you don't say
 ./couplet read <crate> <function> --at x=3 y=9 --result 255
 ./couplet compare <old crate> <new crate>     # or: --since <tag, branch or commit> <crate>
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ./couplet accept <function> --reason "..." --keep 'min result most'
 ```
+
+`--minutes` is the time for AnTT's proofs. The two bodies for each COUPLET are built after that and aren't in it.
 
 `check` exits 1 for COUPLET or REVISED, 2 for DRAFT, WRITER'S BLOCK, a public function it didn't read, a skipped
 crate or an error, and 0 otherwise. The highest code wins. See [JSON and exit codes](docs/json.md)
@@ -219,9 +222,10 @@ if it still comes out COUPLET. If it is now ONE-LINER, DRAFT or WRITER'S BLOCK, 
 The hash covers the full contract, the types in the signature, and every file in the crate that can change what the
 contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, and in a Rattle checkout also its `BUILD.bazel` and any
 AnTT library inside the crate. So an edit to any of those shows REVISED, even one inside a function body, and the
-line says whether the contract's own text changed. A `Rattle.json` never counts. The hash doesn't cover definitions
-in other crates, AnTT libraries outside the crate, Rattle's own libraries or Rattle itself. Entries saved by a
-Couplet older than 0.7.0 show as REVISED until you accept them again.
+line says whether the contract's own text changed. A `Rattle.json` never counts. The fields of a type in the signature
+count, wherever it comes from. For a type from another crate with a model or a private field, only its name counts.
+The hash covers no other definitions in other crates, AnTT libraries outside the crate, Rattle's own libraries or Rattle
+itself. Entries saved by a Couplet older than 0.7.0 show as REVISED until you accept them again.
 
 A mistake, like a wrong path or a folder that isn't a crate, stops Couplet with one line that says what to
 type instead. Colors turn off when the output isn't a terminal or when `NO_COLOR` is set. A
@@ -277,10 +281,12 @@ one passes. What's left out is why it's only likely: Rattle verifies no body tha
 for a result at every input, and no final build checks it all once more. So a "likely tight" contract may still be one
 that nothing meets at some input.
 
-`skim` reads the same types as `check`, but only public functions. It gives a crate three minutes. On a laptop with an
-Intel Core Ultra 7 258V, `skim` takes 19 s for the 24 functions of Rattle's `examples/zlib/common`, and `check` takes
-91 s. `skim` exits 0 whatever it finds, or 2 if it can't read a crate, so it's no gate. With `--prove` it goes on with
-a full `check` of each crate that has a contract that's likely loose or impossible, and exits like that check does.
+`skim` reads the same types as `check`, but only public functions. From next door it can't see what a ghost field
+claims. So for a function that has one in its types, it says "likely tight" or that it can't tell. It gives a crate
+three minutes. On a laptop with an Intel Core Ultra 7 258V, `skim` takes 19 s for the 24 functions of Rattle's
+`examples/zlib/common`, and `check` takes 171 s. `skim` exits 0 whatever it finds, or 2 if it can't read a crate, so
+it's no gate. With `--prove` it goes on with a full `check` of each crate that has a contract that's likely loose or
+impossible, and exits like that check does.
 
 ## Hunt for plot holes
 
@@ -330,59 +336,90 @@ so that only gets a note, too.
 ## What it checks
 
 - **Results and parameters:** integers, signed and unsigned, `bool`, `char`, `&str`, `String`, `Option`, `Result`,
-  tuples, arrays of up to 96 items, `Vec`, and your own structs and enums made of those. A type can come from
-  another file of the crate. One that is generic, has a ghost field or a model of its own, or comes from another
-  crate, is DRAFT. So are a float and a type with more than 512 numbers in it.
+  tuples, arrays of up to 128 items, `Vec`, slices, and your own structs and enums made of those. A type can come from
+  another file of the crate, or from a crate that this one needs. A generic one is DRAFT. So are a float, any other
+  type of Rattle's own library, and a type with more than 512 numbers in it. If two crates that this one needs have a
+  type with the same name, Couplet reads neither. If this crate has one with that name too, Couplet reads only that one.
+- **Names for them:** `&[u8; KEY_LEN]` is as good as `&[u8; 32]`, and so is `&Key`, if `Key` is a `type`. Both can stand
+  in another module or in a crate that this one needs. The length has to come to a number by plain arithmetic: a
+  `const fn` in it, or a `const` inside an `impl`, is DRAFT.
+- **Types that keep something to themselves:** a contract can't see the fields of a type with a model, only what the
+  model shows. So for a `Clock` whose model is the hour, two clocks with the same hour are the same answer, and the
+  report says that. Couplet can prove something about every clock, but it can't make one. So if a function returns a
+  clock, a loose contract is most often a DRAFT, because there is no second clock to show. A tight one needs `#[total]`:
+  then Rattle's own proof says that there is an answer at all. Couplet can't make a value of a type from another crate
+  with a private field either. It reads what's in there, and AnTT has to confirm that. If AnTT doesn't, or if there may
+  be something in it that no contract sees, like a `Cell` or a clock, a function that returns one is never a ONE-LINER.
+- **Two types with one name:** `Lamp` in a signature can be another `Lamp` than the one Couplet read, say because a
+  macro made it. So Rattle checks each type that Couplet reads, and AnTT confirms which one it is if it's from another
+  crate. If they disagree, the functions with that type are DRAFT. Rattle can also give two `impl` blocks one name and
+  a number, like those of `_Lamp` and `Lamp`. So for each method, AnTT confirms which block it stands in.
+- **Ghost fields** are claims about the other fields of a type, and no part of the value. Couplet counts on them, as if
+  `requires` said the same. If no value meets the claims, nobody can call the function, and that's WRITER'S BLOCK. It
+  doesn't see the claims in a type with a model, or in one from another crate with a private field. There it takes it
+  for granted that the type has a value.
 - **Text** is a list of bytes to AnTT. The texts `check` tries are plain ASCII, so a contract that only a text like
   `"é"` meets is a DRAFT.
-- **Slices** of integers can be parameters or results. Couplet compares the items in order.
-  For bytes, it uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.
-  A uniqueness proof covers every length.
+- **Slices** can be parameters or results, and hold any of these types, like `&[u8]`, `&[Move]` or `&[&[u8]]`.
+  Couplet compares the items in order. For bytes, it uses length bounds in `requires` to try uniform and mixed bytes up
+  to 96 bytes long. If a contract has a limit, like a message of at most 2^20 bytes, it also tries a list right at that
+  limit and one that's an item too long. Nobody wants to read that one, so it shows as `[0; 1048577]`. In a crate that
+  is only for x86-64, a limit can be so high that no computer has room for a longer list, like SHA-256's 2^61 bytes. A
+  contract that says nothing beyond it is still a COUPLET, and the report says that the input can't be there. A
+  uniqueness proof covers every length.
 - **References:** `&T` and `&mut T` parameters, and results that are `&T`. After a call, a `&mut` parameter holds a
   new value, and callers rely on that as much as on the result. So the two together are the answer: a contract that
   leaves the new value open is a COUPLET, even if it pins the result. A function that returns a `&mut` is DRAFT.
   `strengthen` and `--keep` can't take a function with a reference yet, other than a `&str` or a shared slice like
   `&[u8]`.
-- **Where:** public functions at the top level of each module file, and methods that take `self`, `&self` or
-  `&mut self`. Use `--private` to include helpers inside the crate.
-- **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
-- **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle doesn't
-  promise that. It accepts any contract for a body that never returns, and even as `#[total]` for one that
-  always runs out of memory. So Couplet asks AnTT to prove it for every allowed input at once. If `ensures` gives
-  the answer as a formula, like a hash function's does, that formula is the result. A clause that doesn't mention
-  the result is also checked by itself, so one that can't hold still shows up. When AnTT refuses,
-  Couplet tries the input it names, the numbers written in the contract, and a small set: 0, 1 and the largest
-  value of each number, −1 and the smallest value of a signed one, both bools, up to 64 cases of an enum, and
-  short slices and texts. If there are at most 64 possible inputs, it tries them all. If AnTT proves that nothing passes
-  at one of them, that is WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT
-  has no proof for every input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT
-  too. If it names no such input, the types decide. With only `u8` to `u64`, `usize`, bools, `&[u8]` and structs
-  whose named fields are those numbers and bools, and no other reference, it is still a ONE-LINER if every input
-  tried has a result, and its line in the table says that the other inputs weren't checked. With anything else,
-  like `i32` or `struct Wrap(pub u64)`, a few inputs say too little, so it's DRAFT, unless the function is
-  `#[total]`. Then Rattle has proved that it gives a result every time, or runs out of memory. Code can do the
-  second on purpose, right where no result fits. So that proof doesn't count if the crate, or one it needs besides
-  Rattle's own library, has the word `out_of_memory`, `handle_alloc_error` or `heap_overflow` outside a comment
-  line. A body that asks for more memory than there is does the same without such a word, and Couplet doesn't
-  notice that. All this matters most when a contract is written before its code: `cases/impossible` builds and
-  still fails it.
+- **Where:** public functions at the top level of each module file, `const fn` too, and the ones in a type's own `impl`
+  blocks, with `self`, `&self`, `&mut self` or none of them. Use `--private` to include helpers inside the crate.
+- **Generics:** functions generic over a level (`<level l>`). Functions generic over a type or a number are DRAFT.
+- **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle doesn't promise
+  that. It accepts any contract for a body that never returns, and even as `#[total]` for one that always runs out of
+  memory. So Couplet asks AnTT to prove it for every allowed input at once. If `ensures` gives the answer as a
+  formula, like a hash function's does, that formula is the result. A clause that doesn't mention the result is also
+  checked by itself, so one that can't hold still shows up. When AnTT refuses, Couplet tries the input it names, the
+  numbers written in the contract, and a small set: 0, 1 and the largest value of each number, −1 and the smallest
+  value of a signed one, both bools, up to 64 cases of an enum, and short lists and texts. If there are at most 64
+  possible inputs, it tries them all. Where none of its own guesses for the result fits, it has AnTT name one, a field
+  at a time. If AnTT proves that nothing passes at one of them, that is WRITER'S BLOCK. If it can't tell, that is
+  DRAFT, and Couplet names the input. If AnTT has no proof for every input and names one that Couplet can't try, such
+  as a slice of 200 bytes, that is DRAFT too. If it names no such input, it's enough that the function is `#[total]`.
+  Then Rattle has proved that it gives a result every time, or runs out of room, and the table says so. `#![total]` at
+  the top of the crate counts as well, except for a function with a `#[partial]` or a clause like `panics_only_if`.
+  For a type that keeps something to itself, AnTT often can't tell at the inputs that Couplet tries. If the contract
+  speaks of such a value, `#[total]` is enough at those too, unless the answer may hold a list and a number in the
+  input is over a million: that list may be too long for any computer. Couplet can't see the numbers inside such a
+  value, though. Code can run out of memory on purpose, right where no result fits. So Rattle's proof doesn't count if
+  the crate, or one it needs besides Rattle's own library, has the word `out_of_memory`, `handle_alloc_error` or
+  `heap_overflow` in its code, or may use `sum` from `std::alloc`, which gives up when the sum is too big. Nor does it
+  with foreign functions, because Rattle takes those at their word, or if a build file leaves something unproved. A
+  body that asks for more memory than there is, or fills a list up to its very last place, does the same without any
+  of these, and Couplet doesn't notice that. Without Rattle's proof, the types decide. With only `u8` to `u64`,
+  `usize`, bools, `&[u8]` and structs of the crate's own whose named fields are those numbers and bools, and no other
+  reference, it is still a ONE-LINER if every input tried has a result, and its line in the table says that the other
+  inputs weren't checked. With anything else, like `i32` or `struct Wrap(pub u64)`, a few inputs say too little, so it's
+  DRAFT. All this matters most when a contract is written before its code: `cases/impossible` builds and still fails it.
 - **Long lists:** a function that makes a list longer has no result at the longest `Vec` Rust allows, which no
   computer holds. So then AnTT proves the same for lists of up to a million items, and the table says so. It also
   proves that only the length of the result can stop a longer one, unless Rattle's proof of `#[total]` counts. Items
-  like `[u8; 0]` or `()` take no room, and a computer does hold the longest list of those. So without that proof
-  it's a DRAFT there.
+  like `[u8; 0]` or `()` take no room, and a computer does hold the longest list of those. So there Rattle's proof
+  doesn't count, and without one by AnTT it's a DRAFT. The same goes for a type that keeps something to itself, if
+  there may be such a list in it.
 - **`usize`** may have 32 bits, so Couplet tries 4294967295 for it. A crate with `#![targets("x86_64-linux")]`
   always has 64, so there it tries 18446744073709551615 too.
 - **An allowed input:** if `requires` rules out every input, any promise is tight. So a ONE-LINER with a
-  `requires` also needs one input AnTT confirms is allowed. If Couplet finds none, it says DRAFT. It looks near
-  the numbers in `requires`, and checks existence at those inputs too. AnTT doesn't look inside a spec that calls
-  itself until a proof names it, so where AnTT asks for that, Couplet names the spec and tries again.
+  `requires`, or with a ghost field in what comes in, also needs one input AnTT confirms is allowed. If Couplet finds
+  none, it says DRAFT. It looks near the numbers in `requires`, and checks existence at those inputs too. AnTT doesn't
+  look inside a spec that calls itself until a proof names it, so where AnTT asks for that, Couplet names the spec and
+  tries again.
 
 ## Verdicts
 
 | Verdict | Plain name | Meaning |
 |---|---|---|
-| WRITER'S BLOCK | impossible | Some allowed input has no result that meets the contract, or `requires` contradicts itself. |
+| WRITER'S BLOCK | impossible | Some allowed input has no result that meets the contract, or no input is allowed at all. |
 | COUPLET | loose | Two different results pass for one input. Rattle verifies both witness bodies. |
 | REVISED | changed | You accepted this one as loose, and its contract has changed since. |
 | DRAFT | unknown | Couplet couldn't decide, and says why. Not a pass. |
@@ -503,14 +540,14 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 72 of 352 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 138 of 352 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
-| Unsupported result | 115 |
 | No plain `ensures` | 63 |
 | Unsupported parameter | 57 |
+| Unsupported result | 49 |
 | Generic over a type | 28 |
 | `async`, `unsafe` or `asm` function | 13 |
 | Returns nothing and changes nothing | 2 |
@@ -522,7 +559,9 @@ The scan counts signatures. Run `couplet check` for verdicts.
   errors per build.
 - ONE-LINER says that at most one result passes, not that the function returns one. Rattle also accepts a body
   that panics, unless the function is marked `#[never_panics]` or `#[total]`, and one that never ends, unless
-  it's marked `#[total]`.
+  it's marked `#[total]`. And no contract says what a function puts into a `Cell` that it gets with `&`, so Couplet
+  doesn't see that. A contract can also speak of the run itself, like the words that the program was started with. Then
+  ONE-LINER means one answer in each run.
 - When AnTT has no proof for every input, Couplet tries more inputs, up to about 65, or 145 if a parameter is a
   list. So if a contract has many numbers in it, the largest may never be tried. Its ONE-LINER then says that other
   inputs weren't checked. The same can happen when an answer doesn't fit its type. With a `u8` as the sum of a
@@ -534,9 +573,12 @@ The scan counts signatures. Run `couplet check` for verdicts.
   `omega` can't reason about `quot * d`, a product of two unknowns, and `grind` finds no proof either.
 - `strengthen` and `--keep` don't take a function with a `&` or `&mut` in its signature yet, other than a `&str` or a
   shared slice like `&[u8]`.
-- `--keep` can't keep a signed number yet, and a saved counterexample can't hold one. And if two results pass only at
-  an input with a `String` or a `Vec` inside another type, like `(String, u8)`, that is a DRAFT: Couplet can't write
-  the two bodies for it.
+- `--keep` can't keep a signed number yet, and a saved counterexample can't hold one.
+- A loose function is a DRAFT if Couplet can't write the two bodies for it. That happens when the function takes over a
+  `Vec` whose items can't be dropped, because Rattle wants each of them used up. It also happens when the function has
+  to return a reference to something new with a `Vec` or a `String` in it, or one of those types that keep something to
+  themselves. And if you prove it by hand, it can't have a level or a parameter called `_`.
+- A tight function with a tuple of one, like `(u8,)`, is a DRAFT.
 - If a crate, or a non-library dependency, may use `file!`, `include_str!` or `include_bytes!`, every function is
   DRAFT, because Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the
   word `as` comes right after it: that could stand for the macro. And if one of those crates has a
@@ -553,9 +595,17 @@ The scan counts signatures. Run `couplet check` for verdicts.
 It reads each contract from what Rattle generates, not from your source text. Then it tries to prove
 uniqueness by `omega`, by splitting each `⊎` with `omega` in each case, by `grind`, and by reading a "has
 every property of" contract as an equation. Counterexamples come from
-their failed attempts or sample inputs, and each is confirmed by its own lemma before it counts. A final
+their failed attempts or sample inputs, and each is confirmed by its own lemma before it counts. If those find
+nothing, Couplet has AnTT name an answer that passes, a field at a time, and looks for a second one right beside it. It
+does that at a few inputs, and then at the numbers that the contract names and right behind them, since that's where a
+condition ends. That takes a while in a large crate, so it stops when the time is needed for the rest. A final
 build with only the winning proofs must pass, or every verdict in that crate becomes DRAFT. It also checks
 existence, as above.
+
+For a COUPLET, Rattle then verifies two bodies, one for each answer. Each is your function with one more line, in a
+copy: at that one input it gives that answer, and at any other it goes on as before. If you prove the function by hand,
+one more line can change the names that your proofs use. Then, or if Rattle refuses that line, the body goes into a
+second function beside yours, with the same contract.
 
 ## Proof attempts for DRAFT
 
@@ -613,7 +663,7 @@ tests/run.sh
 It checks the cases and examples listed in [tests/expected.txt](tests/expected.txt), then runs the
 command-line tests, and fails if any verdict changes. It also compares the two editions in `cases/` with
 [tests/expected_changes.txt](tests/expected_changes.txt). `cases/decoy_module` has no functions to list and
-`cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes about 16
+`cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes about 31
 minutes on a laptop.
 
 ## License

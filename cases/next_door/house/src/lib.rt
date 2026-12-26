@@ -1,0 +1,96 @@
+// The types that the crate `shop` next door takes from here.
+#![targets("x86_64-linux")]
+
+pub mod shapes;
+mod inner;
+pub use inner::{Deep, Kept};
+
+#[derive(Clone, Copy)]
+pub struct Move { pub at: u8, pub by: u8 }
+#[derive(Clone, Copy)]
+pub enum Side { Left, Right(u8) }
+#[derive(Clone, Copy)]
+pub struct Wrap(pub u16);
+
+// Its field is private, so nobody outside can see it in a contract or build one.
+#[derive(Clone, Copy)]
+pub struct Sealed { x: u8 }
+// `shop` has a Tag of its own.
+#[derive(Clone, Copy)]
+pub struct Tag { pub id: u8 }
+#[derive(Clone, Copy)]
+pub struct Boxed { pub tag: Tag, pub n: u8 }
+// In minutes. What a contract sees is the hour.
+#[derive(Clone, Copy)]
+pub struct Clock { minutes: u16 }
+impl core::marker::Model for Clock {
+    ghost Value = { ℕ };
+    ghost Clock = { λ minutes. minutes / 60 };
+}
+// What a contract sees of this one is the hour of its clock.
+#[derive(Clone, Copy)]
+pub struct Watch { clock: Clock }
+impl Watch {
+    #[total]
+    pub fn new(minutes: u16) -> Watch
+        ensures { result.clock ≡ minutes / 60 }
+    { Watch { clock: Clock { minutes } } }
+}
+// No contract sees what's in a Cell.
+#[derive(Drop)]
+pub struct Counter { n: core::cell::Cell<u8> }
+impl Counter {
+    #[total]
+    pub fn new(n: u8) -> Counter { Counter { n: core::cell::Cell::new(n) } }
+}
+// Rattle lists the public field first. AnTT compares that list with the one Couplet read.
+#[derive(Clone, Copy)]
+pub enum Step { Up, Down { by: u16 } }
+#[derive(Clone, Copy)]
+pub struct Stamp { day: u8, pub page: u16, last: Option<Step>, both: [Step; 2] }
+// The trait goes by another name here, so Couplet doesn't see that a Dial has a model. AnTT does.
+use core::marker::Model as Face;
+#[derive(Clone, Copy)]
+pub struct Dial { minutes: u16 }
+impl Face for Dial {
+    ghost Value = { ℕ };
+    ghost Dial = { λ minutes. minutes / 60 };
+}
+#[derive(Clone, Copy)]
+pub struct Wall { pub n: u8, dial: Dial }
+impl Wall {
+    #[total]
+    pub fn new(n: u8, minutes: u16) -> Wall
+        ensures { (result.n ≡ n) × (result.dial ≡ minutes / 60) }
+    { Wall { n, dial: Dial { minutes } } }
+}
+// The file `inner` has another Lamp, and only that one has a model.
+#[derive(Drop)]
+pub struct Lamp { pub n: u8, level: core::cell::Cell<u8> }
+impl Lamp {
+    #[total]
+    pub fn new(n: u8, level: u8) -> Lamp
+        ensures { result.n ≡ n }
+    { Lamp { n, level: core::cell::Cell::new(level) } }
+}
+// Nothing brings this one out under its own name.
+pub use inner::Hidden as Shown;
+
+// A macro makes this Sun, so Couplet doesn't see it. What a contract sees of it is the hour.
+mod stars;
+pub use stars::*;
+pub use stars::Crescent as Moon;
+macro_rules! in_hours { ($name:ident) => {
+    #[derive(Clone, Copy)]
+    pub struct $name { pub n: u16 }
+    impl core::marker::Model for $name { ghost Value = { types.stars-Sun }; ghost Sun = { λ n. record { n = n / 60 } }; }
+}; }
+in_hours!(Sun);
+
+pub fn flip(m: Move) -> Move
+    ensures { (result.at ≡ m.by) × (result.by ≡ m.at) }
+{ Move { at: m.by, by: m.at } }
+
+pub fn seal(x: u8) -> Sealed
+    ensures { result.x ≡ x }
+{ Sealed { x } }

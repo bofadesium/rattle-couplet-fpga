@@ -1,0 +1,84 @@
+// Lengths and types that go by a name. Couplet writes the names out before it reads a signature, and Rattle checks each type.
+#![targets("x86_64-linux")]
+
+pub mod sizes;
+use sizes::{ROW, Word as W};
+
+pub const KEY: usize = 4;
+const TWICE: usize = 2 * KEY;
+
+pub type Key = [u8; KEY];
+type Keys = [Key; 2];
+
+/// One value, and no field to tell it by.
+#[derive(Clone, Copy)]
+pub struct Done;
+
+#[derive(Clone, Copy)]
+pub struct Table { pub row: [u8; ROW], pub word: W }
+
+pub fn same(k: Key) -> Key
+    ensures { result ≡ k }
+{ k }
+
+pub fn same_weak(k: Key) -> [u8; KEY]
+    ensures { length result ≡ length k }
+{ k }
+
+pub fn both(ks: [Key; 2]) -> Keys
+    ensures { result ≡ ks }
+{ ks }
+
+pub fn wide(b: &[u8; TWICE]) -> [u8; 1 << 3]
+    ensures { result ≡ b.now }
+{ *b }
+
+pub fn row(t: &Table) -> [u8; sizes::ROW]
+    ensures { result ≡ t.now.row }
+{ t.row }
+
+pub fn word(t: &Table) -> W
+    ensures { result ≡ t.now.word }
+{ t.word }
+
+pub fn word_weak(t: &Table) -> sizes::Word
+    ensures { result ≤ t.now.word }
+{ t.word }
+
+pub fn maybe(k: Option<Key>) -> Option<Key>
+    ensures { result ≡ k }
+{ k }
+
+// Nothing says which answer it is, but there is only one.
+pub fn done() -> Done
+    ensures { ⊤ }
+{ Done }
+
+pub fn done_or(n: u8) -> Result<(), Done>
+    ensures { (n ≡ 0 → result ≡ Ok tt) × (0 < n → result ≡ Err (record {})) }
+{ if n == 0 { Ok(()) } else { Err(Done) } }
+
+pub fn done_or_weak(n: u8) -> Result<(), Done>
+    ensures { n ≡ 0 → result ≡ Ok tt }
+{ if n == 0 { Ok(()) } else { Err(Done) } }
+
+// Nothing can change about the first one.
+pub fn put_weak(d: &mut Done, n: &mut u8)
+    ensures { n.old ≤ n.new }
+{ *d = Done; }
+
+// The longest list that Couplet writes down is one of 128.
+pub fn long(b: [u8; 128]) -> [u8; 128]
+    ensures { result ≡ b }
+{ b }
+
+pub fn long_weak(b: &[u8; 128]) -> [u8; 128]
+    ensures { length result ≡ length b.now }
+{ *b }
+
+impl Table { pub const WIDTH: usize = 5; }
+
+// Couplet doesn't look inside an `impl` for a length.
+pub fn odd(b: [u8; Table::WIDTH]) -> u8
+    ensures { result ≡ 1 }
+{ 1 }

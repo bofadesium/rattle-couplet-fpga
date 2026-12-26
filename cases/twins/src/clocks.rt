@@ -1,0 +1,20 @@
+use core::marker::Model;
+
+#[derive(Clone, Copy)]
+pub struct Dial { pub n: u16 }
+
+// In minutes. What a contract sees is a Dial with the hour on it.
+#[derive(Clone, Copy)]
+pub struct Rounded { pub n: u16 }
+impl Model for Rounded {
+    ghost Value = { types.clocks-Dial };
+    ghost Rounded = { λ n. record { n = n / 60 } };
+}
+
+#[derive(Clone, Copy)]
+pub struct Step { pub n: u16 }
+#[derive(Clone, Copy)]
+pub struct Small { pub n: u8 }
+
+#[derive(Clone, Copy)]
+pub struct Hand { pub n: u8 }

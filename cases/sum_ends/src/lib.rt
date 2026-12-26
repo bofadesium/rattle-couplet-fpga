@@ -1,0 +1,18 @@
+// `sum` in std::alloc gives up where the sum is too big for a usize. `#[total]` allows that, so Rattle's proof doesn't say that there's an answer.
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+
+// A contract sees how many there are.
+#[derive(Clone, Copy)]
+pub struct Count { n: usize }
+impl Model for Count {
+    ghost Value = { ℕ };
+    ghost Count = { λ n. n };
+}
+
+// No Count is one more than the biggest one.
+#[total]
+pub fn next(c: Count) -> Count
+    ensures { result ≡ c + 1 }
+{ Count { n: std::alloc::sum(c.n, 1) } }

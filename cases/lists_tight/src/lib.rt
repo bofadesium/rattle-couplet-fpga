@@ -1,0 +1,62 @@
+#![targets("x86_64-linux")]
+
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub struct Pair { pub lo: u8, pub hi: u8 }
+pub struct Kept { pub lo: u8, pub on: bool }
+#[derive(Clone, Copy)]
+pub enum Step { Stay, Go(u8) }
+
+pub fn count(xs: &[Pair]) -> usize
+    ensures { result ≡ length xs.now }
+{ loop {} }
+
+#[total]
+pub fn first(xs: &[Pair]) -> Option<Pair>
+    ensures { elim xs.now [ [] ↦ result ≡ None | p ∷ rest ↦ result ≡ Some p ] }
+{ match xs { [] => None, [p, ..] => Some(*p) } }
+
+pub fn same<'a>(xs: &'a [(u8, bool)]) -> &'a [(u8, bool)]
+    ensures { result.now ≡ xs.now }
+{ xs }
+
+pub fn rows(xs: &[[u8; 2]]) -> usize
+    ensures { result ≡ length xs.now }
+{ loop {} }
+
+pub fn copied(xs: &[Step]) -> Vec<Step>
+    ensures { result ≡ xs.now }
+{ loop {} }
+
+pub fn words(xs: &[&[u8]]) -> usize
+    ensures { result ≡ length xs.now }
+{ loop {} }
+
+pub fn names(xs: &[&str]) -> usize
+    ensures { result ≡ length xs.now }
+{ loop {} }
+
+pub fn untouched(xs: &mut [Kept]) -> usize
+    ensures { (xs.new ≡ xs.old) × (result ≡ length xs.old) }
+{ xs.len() }
+
+pub fn kept(xs: &mut [Option<u8>])
+    ensures { xs.new ≡ xs.old }
+{ }
+
+pub fn labels(xs: &[Option<&str>]) -> usize
+    ensures { result ≡ length xs.now }
+{ loop {} }
+
+pub fn starts_off(xs: &[bool]) -> bool
+    ensures { elim xs.now [ [] ↦ result ≡ false | b ∷ rest ↦ result ≡ b ] }
+{ match xs { [] => false, [b, ..] => *b } }
+
+pub fn inside(x: Option<&[Pair]>) -> usize
+    ensures { elim x [ None ↦ result ≡ 0 | Some xs ↦ result ≡ length xs.now ] }
+{ loop {} }
+
+pub const fn half(x: u8) -> u8
+    ensures { (result + result ≡ x) ⊎ (result + result + 1 ≡ x) }
+{ x / 2 }

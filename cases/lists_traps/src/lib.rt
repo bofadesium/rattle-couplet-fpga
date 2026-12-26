@@ -1,0 +1,78 @@
+#![targets("x86_64-linux")]
+
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub struct Pair { pub lo: u8, pub hi: u8 }
+#[derive(Clone, Copy)]
+pub enum Step { Stay, Go(u8) }
+
+// No u8 is one more than 255: WRITER'S BLOCK when the first lo is 255.
+pub fn next(xs: &[Pair]) -> u8
+    ensures { elim xs.now [ [] ↦ result ≡ 0 | p ∷ rest ↦ result ≡ p.lo + 1 ] }
+{ loop {} }
+
+// Only right because a u8 in a list stays below 256: ONE-LINER.
+#[total]
+pub fn fits(xs: &[Pair]) -> u8
+    ensures { elim xs.now [ [] ↦ result ≡ 0 | p ∷ rest ↦ (result ≡ p.lo) ⊎ (result ≡ p.lo + 256) ] }
+{ match xs { [] => 0, [p, ..] => p.lo } }
+
+// The same for a number: every u16 in the list is below 65536, so the second answer never fits. ONE-LINER.
+#[total]
+pub fn wide(xs: &[u16]) -> u16
+    ensures { elim xs.now [ [] ↦ result ≡ 0 | x ∷ rest ↦ (result ≡ x) ⊎ (result ≡ x + 65536) ] }
+{ match xs { [] => 0, [x, ..] => *x } }
+
+// The same without a proof that there always is an answer: DRAFT.
+pub fn wide_or_never(xs: &[u16]) -> u16
+    ensures { elim xs.now [ [] ↦ result ≡ 0 | x ∷ rest ↦ (result ≡ x) ⊎ (result ≡ x + 65536) ] }
+{ loop {} }
+
+// Nothing fits for a list that starts with Stay: WRITER'S BLOCK.
+pub fn never_stay(xs: &[Step]) -> u8
+    ensures { elim xs.now [ [] ↦ result ≡ 0 | s ∷ rest ↦ elim s [ types.Stay ↦ result ≡ 300 | types.Go k ↦ result ≡ k ] ] }
+{ loop {} }
+
+// A slice can't grow, whatever is in it: WRITER'S BLOCK.
+pub fn grow(xs: &mut [Pair])
+    ensures { length xs.new ≡ length xs.old + 1 }
+{ loop {} }
+
+// So only one answer is real here: ONE-LINER.
+pub fn grow_or_keep(xs: &mut [Pair])
+    ensures { (xs.new ≡ xs.old) ⊎ (length xs.new ≡ length xs.old + 1) }
+{ }
+
+// The clause says nothing about a row of any other length. There is none, but AnTT isn't told that here: DRAFT.
+#[total]
+pub fn only_rows(xs: &[[u8; 2]]) -> u8
+    ensures { elim xs.now [ [] ↦ result ≡ 0 | row ∷ rest ↦ (length row ≡ 2 → result ≡ 1) ] }
+{ match xs { [] => 0, _ => 1 } }
+
+// No list of rows of two holds a row of one, so requires rules everything out. Couplet doesn't see it: DRAFT.
+pub fn no_such_row(xs: &[[u8; 2]]) -> u8
+    requires { xs.now ≡ ((7 ∷ []) ∷ []) }
+    ensures { result ≤ 9 }
+{ loop {} }
+
+// The answer is the first pair of the list or none at all: COUPLET.
+pub fn any_of(xs: &[Pair]) -> Option<Pair>
+    ensures { elim result [ None ↦ ⊤ | Some p ↦ elim xs.now [ [] ↦ ⊥ | q ∷ rest ↦ p ≡ q ] ] }
+{ None }
+
+// The same list with its two parts swapped is another list: COUPLET.
+pub fn either_way(xs: &[(u8, u8)]) -> (u8, u8)
+    ensures { elim xs.now [ [] ↦ result ≡ (0, 0) | p ∷ rest ↦ (result ≡ p) ⊎ (result ≡ (p.1, p.0)) ] }
+{ match xs { [] => (0, 0), [p, ..] => *p } }
+
+// A list in a list, and the inner one decides: ONE-LINER.
+#[total]
+pub fn inner(xs: &[&[u8]]) -> usize
+    ensures { elim xs.now [ [] ↦ result ≡ 0 | x ∷ rest ↦ result ≡ length x.now ] }
+{ match xs { [] => 0, [x, ..] => x.len() } }
+
+// A `;` inside: an open list of arrays, and it may not change its length.
+pub fn swap_rows(xs: &mut [[u8; 2]]) -> u8
+    ensures { (xs.new ≡ xs.old) × (result ≡ 0) }
+{ 0 }

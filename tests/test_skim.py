@@ -227,6 +227,22 @@ class Skim(unittest.TestCase):
         self.assertNotIn("final_build", report)
         self.assertEqual((c.SKIM, c.CRATE_LIMIT), (None, 600))   # so the next check is a full one again
 
+    def test_nothing_about_an_input_that_a_ghost_field_may_rule_out(self):
+        """From next door, Rattle doesn't tell what a ghost field claims. So 0 may be no input here, and it's no matter that nothing passes there."""
+        (crate := self.crate()).joinpath("src/lib.rt").write_text("pub struct Big { pub n: u8, ghost big: { 100 ≤ n } } pub fn f(b: &Big) -> u8 ensures { ⊤ } { b.n } pub fn g(n: u8) -> u8 ensures { ⊤ } { n }\n")
+        texts = []
+        def ask(door, copy, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            texts.append(text)
+            refused = "couplet-probe" if len(texts) == 1 else "pub couplet-unique"
+            lines = [i for i, line in enumerate(text.splitlines(), 1) if line.startswith(refused)]
+            why = "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)" if len(texts) == 1 else "`omega`: the goal does not follow"
+            return subprocess.CompletedProcess([], 1, "", "".join(f"error: {why}\n --> next-door/proofs/Couplet.antt:{i}:1\n" for i in lines) + f"found {len(lines)} errors")
+        with patch.object(skim.NextDoor, "ask", ask):
+            report = skim.skim_crate(crate)
+        self.assertEqual([(e["function"], e["guess"]) for e in report["functions"]], [("f", "can't tell"), ("g", "likely impossible")])   # here AnTT says yes to that for any input
+        self.assertFalse(re.search(r"couplet-(?:impossible|vacuous)\S*-f\b|Big-invariant", "".join(texts)))
+
     def test_a_full_check_follows_even_after_a_crash(self):
         with patch.object(c, "check_crate", side_effect=OSError("disk full")), self.assertRaises(OSError):
             skim.skim_crate(self.crate())

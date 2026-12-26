@@ -32,18 +32,31 @@ for r in [r for report in reports for r in report["crates"]]:
         # Each contract in these two has an input where no result passes. WRITER'S BLOCK is fine if Couplet learns to find it.
         assert crate not in ("cases/load_holes", "cases/out_of_reach") or verdict != "tight", f"{e['function']} must never be a ONE-LINER"
         if verdict == "unknown":
-            if (crate, e["function"]) in [("cases/slices", "long_prefix"), ("cases/always_true", "sealed"), ("cases/always_true", "unseen")]:
+            if (crate, e["function"]) in [("cases/always_true", "unseen"), ("cases/with_model", "mode"),
+                                          ("cases/lists_traps", "only_rows"), ("cases/lists_traps", "no_such_row"),
+                                          ("cases/shut_types", "Clock::drift"), ("cases/shut_types", "dials::light_weak")]:
                 assert r["final_build"] == "passed" and e["reason"] == "undecided" and e["why"], e
+            elif (crate, e["function"]) in [("cases/shut_types", "Clock::never"), ("cases/next_door/shop", "sealed"),   # not total, and Couplet can't make such an answer
+                                            ("cases/total_on_top", "by_day"), ("cases/total_on_top", "by_night"), ("cases/foreign_end", "at"), ("cases/sum_ends", "next")]:
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and "it can't make a" in e["why"], e
+            elif (crate, e["function"]) == ("cases/with_model", "number"):   # AnTT can't work out an answer without knowing which `Mode` it is
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and e["example"] == {"mode": "any Mode"}, e
             elif crate == "cases/no_input":
                 assert r["final_build"] == "passed" and e["reason"] == "no_input" and e["allowed_input"] is None, e
             elif crate == "cases/load_holes":   # AnTT stops at its own limit and names an input that Couplet can't try
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and "can't try that input" in e["why"], e
             elif crate == "cases/no_room":   # AnTT names the longest list, and Couplet can't try that one
-                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and "can't try that input" in e["why"], e
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer", e
+                assert {"one_more_total": "proof of #[total] doesn't count here: the items of a Vec<()>", "Tiles::one_more": "the items of a list in a Tiles",
+                        "Dots::one_more": "the items of a list in a Dots"}.get(e["function"], "can't try that input") in e["why"], e
+            elif (crate, e["function"]) in [("cases/shut_types", "zeros"), ("cases/shut_types", "stamped")]:   # total, but no list is that long
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and e["example"]["n"] == 4294967295, e
+            elif (crate, e["function"]) in [("cases/next_door/shop", name) for name in ("counter", "watch", "wall", "dial")]:   # these last two on AnTT's word
+                assert e["reason"] == "unsupported" and "a contract may not see everything in a" in e["why"], e
             elif crate == "cases/no_memory":   # total, but in a crate that can run out of memory on purpose
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example"), e
                 assert "length items = 2000000" in e["why"] or "proof of #[total] doesn't count here" in e["why"], e
-            elif crate == "cases/out_of_reach":   # AnTT names an input that Couplet can't try, or has no proof for every input
+            elif crate == "cases/out_of_reach" or e["function"] == "wide_or_never":   # AnTT names an input that Couplet can't try, or has no proof for every input
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example"), e
                 assert "can't try that input" in e["why"] or "couldn't prove that one does at every allowed input" in e["why"], e
             elif (crate, e["function"]) in [("cases/holes", "long"), ("cases/holes_wide", "large"),   # AnTT names an input that Couplet can't try
@@ -61,7 +74,11 @@ for r in [r for report in reports for r in report["crates"]]:
                 assert e["reason"] == "unsupported" and e["why"], e
             continue
         assert r["final_build"] == "passed" and e["strategy"], e
-        assert e["contract"] and e["hash"].startswith("full2-") and len(e["hash"]) == 38 and e["strategies"], e
+        if (crate, e["function"]) == ("cases/far_edges", "stamp"):   # AnTT leaves names folded in the cases of its `elim`, so it can't be accepted
+            assert e["hash"] is None and e["hash_error"], e
+        else:
+            assert e["hash"].startswith("full2-") and len(e["hash"]) == 38, e
+        assert e["contract"] and e["strategies"], e
         if verdict == "loose":
             c = e["counterexample"]
             assert "inputs" in c and c["r"] != c["s"] and e["existence"].endswith("not refuted at sample inputs"), e
@@ -73,10 +90,12 @@ for r in [r for report in reports for r in report["crates"]]:
                 assert c == {"inputs": {"s": [0, 0, 0]}, "r": [], "s": [0]}, e
             if e["function"] == "less_than_two":
                 assert len(c["inputs"]["s"]) >= 2 and c["s"] == c["inputs"]["s"][:1], e
+            if e["function"] == "long_prefix":   # the shortest list that it takes
+                assert c["inputs"] == {"s": "[0; 97]"}, e
             if e["function"] == "marker_size":
                 assert c["inputs"]["s"][:2] == [1, 0], e
-            if crate == "cases/always_true":   # omega can't read these contracts, so it names no pair
-                assert e["strategy"] == "sample inputs, confirmed by grind", e
+            if crate == "cases/always_true":   # omega can't read these contracts, so it names no pair. One has a spec that a proof must name
+                assert e["strategy"] == ("an answer next to one that grind named" if e["function"] == "sealed" else "sample inputs") + ", confirmed by grind", e
             if e["function"] in ("middle", "middle_answer"):
                 assert 5 <= c["inputs"]["x"] <= 10, e
             if e["function"] == "band_weak":   # only 500 is left open
@@ -93,21 +112,20 @@ for r in [r for report in reports for r in report["crates"]]:
         if crate == "cases/no_answer" and verdict == "tight":
             assert e["answer"]["result"] == e["answer"]["inputs"]["x"], e
         if verdict == "tight":
-            # Here AnTT has no proof for every input at once. Fine if it learns to. All but the first three are total, so Rattle
-            # has one for them.
-            by_hand = e["function"] in {"cases/sometimes": ["rest"], "cases/looks_inside": ["sum_small", "spell"], "cases/kinds_tight": ["twice", "head"], "cases/refs_traps": ["cursor"],
-                                        "cases/signed_tight": ["word", "keep"]}.get(crate, [])
-            assert e["answer"] and ("a result exists for every allowed input" in e["existence"]
+            # Here AnTT has no proof for every input at once, and Rattle has none either, because they aren't total. Fine if AnTT learns to.
+            by_hand = e["function"] in {"cases/sometimes": ["rest"], "cases/looks_inside": ["sum_small", "spell"]}.get(crate, [])
+            assert ("answer" in e or crate in ("cases/shut_types", "cases/next_door/shop")) and ("a result exists for every allowed input" in e["existence"]
                                     or by_hand and "a result confirmed at every allowed input tried" in e["existence"]), e
         if verdict == "impossible":
-            assert e["why"], e
+            assert e["why"] and (crate != "cases/shut_types" or "the ghost fields rule out all of them" in e["why"]), e
             at = {"cases/holes": {"below": {"x": 71}, "late": {"x": 91}, "far": {"x": 1000003}, "both": {"x": 3, "y": 7}, "five": {"s": [0] * 5}, "unwritten": {"x": 71},
                                   "remainder": {"x": 999}, "two": {"x": 71}, "large": {"n": 5000000000}, "carried": {"p": {"lo": 255, "hi": 255}}},
                   "cases/looks_inside": {"sum_gap": {"s": [77]}, "seal_key": {"key": 7777}, "raise": {"s": [255]}},
                   "cases/needs_unfolding": {"sealed": {"x": 0}}, "cases/kinds_traps": {"too_big": {"x": 0}}, "cases/number_cases": {"torn": {"x": 71}},
                   "cases/refs_traps": {"middle": {"y": 71}},
                   "cases/no_room": {"gap": {"x": 71}, "gap_out": {"x": 71}, "gap_inside": {"x": 71}},
-                  "cases/signed_traps": {"below": {"x": -128}, "gap": {"x": -71}, "next": {"x": 127}, "far": {"x": -5000000000}, "after": {"c": "'\\u{d7ff}'"}}}
+                  "cases/signed_traps": {"below": {"x": -128}, "gap": {"x": -71}, "next": {"x": 127}, "far": {"x": -5000000000}, "after": {"c": "'\\u{d7ff}'"}},
+                  "cases/lists_traps": {"next": {"xs": [{"lo": 255, "hi": 1}]}, "grow": {"xs": []}}, "cases/next_door/shop": {"next": {"m": {"at": 255, "by": 0}}}}
             assert at.get(crate, {}).get(e["function"], {}).items() <= (e.get("example") or {}).items(), e
 want = {}
 for line in open("tests/expected.txt"):
@@ -159,6 +177,15 @@ print(f"{len(set(want) & set(got))} of {len(want)} functions as expected")
 sys.exit(set(want) != set(got))
 PY
 holes=$?
+echo "Hunting through cases/next_door/shop..."
+./couplet hunt --json cases/next_door/shop 2>> $tmp/log > $tmp/shop.json
+python3 - "$tmp/shop.json" <<'PY' || holes=1
+import json, sys
+found = {e["function"]: e for e in json.load(open(sys.argv[1]))["crates"][0]["functions"]}
+wrong = [name for name, e in found.items() if e["found"] == "hole"]   # Rattle proves all of this crate
+if wrong or "isn't the Sun Couplet read" not in found["sun"].get("why", ""):
+    sys.exit(f"FAIL  nothing in there is broken, and a macro made its Sun: {wrong}, {found['sun']}")
+PY
 python3 -m unittest discover -s tests
 units=$?
 echo

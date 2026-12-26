@@ -2,6 +2,33 @@
 
 One line per release: what Couplet can now check, and what it found.
 
+## Unreleased
+
+A slice can hold any type that Couplet reads, like `&[Move]` or `&[&[u8]]`. A struct or an enum can come from a crate
+that this one needs. And a `const fn` is checked like any other function. With such a slice, a ONE-LINER needs the same
+proof as with an `Option`.
+
+A length or a type in a signature can go by a name, like `[u8; KEY_LEN]` or `Key`. A struct can have no field, or a
+ghost field, which is a claim about the others and counts like a `requires`. And a type can keep something to itself:
+one with a model counts as what its model shows, and one from another crate can have a private field. Couplet can't make
+such a value, so if a function returns one, a ONE-LINER needs `#[total]`, and a loose contract is most often a DRAFT.
+AnTT also has to confirm what's in the one from another crate, and which type a name from there stands for.
+
+If AnTT has no proof that every input has an answer and the function is `#[total]`, a ONE-LINER goes by Rattle's own
+proof. For plain numbers and bools, the report used to say that only the inputs tried were checked. Now it says that a
+result exists unless the code runs out of room. `#![total]` at the top of a crate counts for each function that says
+nothing else. Rattle's proof doesn't count in a crate with a word like `out_of_memory` in its code, or with foreign
+functions.
+
+Couplet looks harder for a second answer: right beside one that AnTT names, and right behind the limits that a contract
+names, like a message that's one byte too long. That input shows as `[0; 1048577]`. A loose function can also be one
+that its crate proves by hand. `check --minutes 30` gives each crate more time than ten minutes.
+
+If Rattle has another name for a contract than Couplet expects, only that function is DRAFT now, not the whole crate.
+
+Outside a Rattle checkout, a crate can also be checked if its tests need a crate that only they name. Before, all of it
+was DRAFT.
+
 ## 0.8.0 (2026-12-25)
 
 Couplet reads many more types now, works outside a Rattle checkout, and has four new commands.

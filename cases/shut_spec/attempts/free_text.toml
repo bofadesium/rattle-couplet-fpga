@@ -1,7 +1,7 @@
-# More than a name.
+# More than names.
 [[attempt]]
 kind = "counterexample"
-inputs = { size = 5 }
-r = 1
-s = 2
-unfolding = "Rattle.shut_spec.specs.room -- and more"
+inputs = { size = 77 }
+r = 5
+s = 6
+unfolding = "Rattle.shut_spec.specs.room Rattle.shut_spec.specs.most -- and more"

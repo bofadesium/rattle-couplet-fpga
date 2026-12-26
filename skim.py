@@ -230,7 +230,7 @@ def run_skim(args):
     couplet.name_checker(reports)
     if args.prove and doubtful:
         print(couplet.visible("Likely isn't a verdict. So this goes on with: couplet check " + shlex.join(doubtful)) + "\n", flush=True)
-        return max(code, couplet.run_check(couplet.argparse.Namespace(command="check", crates=doubtful, no_witness=False, private=False,
+        return max(code, couplet.run_check(couplet.argparse.Namespace(command="check", crates=doubtful, minutes=None, no_witness=False, private=False,
                                                                       no_fail=False, plain=False, json=False)))
     if read:
         print(couplet.visible("Likely isn't a verdict. To settle it: couplet check " + shlex.join(read)))

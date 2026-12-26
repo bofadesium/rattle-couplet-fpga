@@ -1,0 +1,167 @@
+// Types that keep their insides to themselves. A contract sees what the model shows, and no field.
+#![targets("x86_64-linux")]
+
+pub mod dials;
+use alloc::vec::Vec;
+use core::marker::Model;
+ghost { from Rattle.shut_types.types use Task };
+ghost { from native.List use replicate };
+
+/// From 0 to 100. The ghost field says so, and every gauge keeps to it.
+#[derive(Clone, Copy)]
+pub struct Gauge { level: u8, ghost low: { level < 101 } }
+
+/// In minutes. What a contract sees is the hour.
+#[derive(Clone, Copy)]
+pub struct Clock { minutes: u16 }
+
+impl Model for Clock {
+    ghost Value = { ℕ };
+    ghost Clock = { λ minutes. minutes / 60 };
+}
+
+/// It has a clock in it, so its name in a contract is another one, too.
+#[derive(Clone, Copy)]
+pub struct Shelf { pub clock: Clock, pub books: u8 }
+#[derive(Clone, Copy)]
+pub enum Task { Wind(Clock), Idle }
+
+/// From 100 on. A 0 isn't one.
+#[derive(Clone, Copy)]
+pub struct Big { pub n: u8, ghost big: { 100 ≤ n } }
+
+/// No number is both, so there is no value of this type.
+#[derive(Clone, Copy)]
+pub struct Torn { pub n: u8, ghost low: { n < 5 }, ghost high: { 9 < n } }
+
+/// To a contract, every token looks the same.
+#[derive(Clone, Copy)]
+pub struct Token { n: u8 }
+
+impl Model for Token {
+    ghost Value = { ⊤ };
+    ghost Token = { λ n. tt };
+}
+
+impl Gauge {
+    pub fn full() -> Gauge
+        ensures { result.level ≡ 100 }
+    { Gauge { level: 100 } }
+
+    pub fn raise(&self) -> Gauge
+        ensures { self.now.level ≤ result.level }
+    { *self }
+
+    // Tight, because no gauge goes over 100.
+    #[total]
+    pub fn top(&self) -> Gauge
+        requires { self.now.level ≡ 100 }
+        ensures { self.now.level ≤ result.level }
+    { *self }
+
+    // The same, for the one that comes in.
+    #[total]
+    pub fn level(&self) -> u8
+        ensures { self.now.level ≤ 100 → result ≡ self.now.level }
+    { self.level }
+}
+
+impl Clock {
+    #[total]
+    pub fn new(h: u8) -> Clock
+        ensures { result ≡ h }
+    { Clock { minutes: h as u16 * 60 } }
+
+    #[total]
+    pub fn hour(&self) -> u16
+        ensures { result ≡ self.now }
+    { self.minutes / 60 }
+
+    // Loose at every clock.
+    pub fn guess(&self, n: u8) -> u8
+        ensures { n ≤ result }
+    { n }
+
+    #[total]
+    pub fn same(self) -> Clock
+        ensures { result ≡ self }
+    { self }
+
+    // Loose, but nobody can write a second clock down.
+    #[total]
+    pub fn drift(&mut self)
+        ensures { self.old ≤ self.new }
+    { }
+
+    // The clock may be any one, too. What comes back is a number, and there Couplet has two.
+    pub fn late(&mut self) -> u8
+        ensures { self.new ≡ self.old }
+    { 0 }
+
+    // No clock shows this hour, so nothing passes, and the body never gives anything.
+    pub fn never(&self) -> Clock
+        ensures { result ≡ 2000 }
+    { loop {} }
+}
+
+#[total]
+pub fn shelf(c: Clock, n: u8) -> Shelf
+    ensures { (result.clock ≡ c) × (result.books ≡ n) }
+{ Shelf { clock: c, books: n } }
+
+#[total]
+pub fn task(c: Clock) -> Task
+    ensures { elim result [ Task.Wind k ↦ k ≡ c | Task.Idle ↦ ⊥ ] }
+{ Task::Wind(c) }
+
+// Tight, because no number below 100 is a Big. So 0, which nothing passes at, isn't an input.
+pub fn big(b: &Big) -> u8
+    ensures { (100 ≤ b.now.n) × (result ≡ b.now.n) }
+{ b.n }
+
+pub fn big_weak(b: &Big) -> u8
+    ensures { 99 < result }
+{ b.n }
+
+// Nobody can call these two, so what they promise says nothing.
+pub fn torn(t: &Torn) -> u8
+    ensures { ⊤ }
+{ 0 }
+
+pub fn torn_low(t: &Torn) -> u8
+    requires { t.now.n < 200 }
+    ensures { result ≡ t.now.n }
+{ t.n }
+
+// This type is in a module that nobody outside `dials` can name.
+pub fn knob(k: dials::Knob) -> dials::Knob
+    ensures { result ≡ k }
+{ k }
+
+pub fn knob_weak(k: dials::Knob) -> dials::Knob
+    ensures { ⊤ }
+{ k }
+
+// Any token passes. To the contract they're all the same, and that isn't one answer.
+#[total]
+pub fn token(n: u8) -> Token
+    ensures { ⊤ }
+{ Token { n } }
+
+#[total]
+pub fn token_or(n: u8) -> Result<Token, u8>
+    ensures { elim result [ Ok t ↦ n < 7 | Err e ↦ (7 ≤ n) × (e ≡ n) ] }
+{ if n < 7 { Ok(Token { n }) } else { Err(n) } }
+
+// No Vec is as long as the longest n, and there the body runs out of memory. The contract says nothing about the clock, so it's
+// not the clock that keeps an answer from showing.
+#[total]
+pub fn zeros(c: &Clock, n: usize) -> Vec<u8>
+    ensures { result ≡ replicate n 0 }
+{ Vec::zeroed(n) }
+
+// Here nobody can write the answer down. But for an n that big, Rattle's proof isn't enough.
+#[total]
+pub fn stamped(n: usize) -> (Clock, Vec<u8>)
+    ensures { (result.0 ≡ 1) × (result.1 ≡ replicate n 0) }
+{ (Clock { minutes: 60 }, Vec::zeroed(n)) }

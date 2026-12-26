@@ -1,7 +1,7 @@
-# There is no spec with this name.
+# There is no spec called `rooms`.
 [[attempt]]
 kind = "counterexample"
-inputs = { size = 5 }
-r = 1
-s = 2
-unfolding = "Rattle.shut_spec.specs.rooms"
+inputs = { size = 77 }
+r = 5
+s = 6
+unfolding = "Rattle.shut_spec.specs.rooms Rattle.shut_spec.specs.most"

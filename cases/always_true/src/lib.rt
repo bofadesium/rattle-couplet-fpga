@@ -84,8 +84,8 @@ pub fn silent(x: u8) -> u8 {
     x
 }
 
-// Both specs are always true, but AnTT doesn't see it: it looks inside `folded` only when a proof names it, and never
-// inside `hidden`.
+// Both specs are always true. AnTT looks inside `folded` only when a proof names it, so Couplet names it. No proof can
+// look inside `hidden`, so that one is a DRAFT.
 pub fn sealed(x: u8) -> u8
     ensures { specs.folded result }
 {
