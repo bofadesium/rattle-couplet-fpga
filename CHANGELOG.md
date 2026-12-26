@@ -2,66 +2,54 @@
 
 One line per release: what Couplet can now check, and what it found.
 
-## Unreleased
+## 0.8.0 (2026-12-25)
 
-`ensures { ⊤ }` lets any number pass, and Couplet can say COUPLET for it now. AnTT still has to confirm two results.
+Couplet reads many more types now, works outside a Rattle checkout, and has four new commands.
 
-A ONE-LINER needs a result at every allowed input. Couplet asks AnTT to prove that now. Before, it only tried a few
-inputs, so a contract that nothing meets at 71 could still show ONE-LINER. When AnTT has no such proof, a
-ONE-LINER says that only the inputs tried were checked.
-
-Couplet reads `Option`, `Result`, tuples, arrays, `Vec`, slices of any unsigned integer, and your own structs and
-enums made of those, also from another file of the crate. It decides more contracts that are written case by case,
-too, like `x < lo → result ≡ lo`. With one of these new types, except a struct with named fields that are all numbers
-or bools, a ONE-LINER rests on a proof about every allowed input: AnTT's, or Rattle's own if the function is `#[total]`.
-Without one it's DRAFT. Rattle's doesn't count in a crate with a word like `out_of_memory` in its code. For a function
-that makes a list longer, that proof may cover only lists of up to a million items, and then the ONE-LINER says so.
-
-Specs that call themselves stop it less often. If only such a spec says what `requires` allows, Couplet looks inside
-and finds, say, the empty list. If `ensures` gives the answer as a formula, like a hash function's or an encoder's
-does, AnTT works that formula out by itself, also when the answer is a long list. A loose contract behind such a spec
-can still be DRAFT.
-
-A type can have more than one `impl` block in a file. Before, that turned the whole crate into DRAFT.
-
-Couplet also reads `&T`, `&mut T`, `&self` and `&mut self`, and results that are `&T`. With `&mut`, what the function
-leaves behind counts as part of the answer, so a contract that says nothing about it is a COUPLET. With any of these, a
-ONE-LINER needs the same proof as with an `Option`.
-
-`couplet skim` takes a quick look at a crate. It names likely pairs without proving the crate, so it also works
-before Rattle accepts the crate's functions. What it says is likely, never a verdict.
-
-`couplet hunt` runs a crate's functions on small inputs, in the interpreter that comes with Rattle's compiler. It shows
-an input that the contract allows and that breaks the function, and a `requires` that rules it out if a simple one does.
-It finds a sum that doesn't fit, an index past the end or an answer that `ensures` refuses, also in a function that
-isn't proved yet. Finding nothing isn't a proof.
-
-Couplet doesn't need a Rattle checkout any more. With the Rattle Foundation's prebuilt compiler it checks a crate
-in any folder, and there is a GitHub Action that does it on every push. The report says which build judged the
-contracts.
-
-A variable called `file` no longer turns a crate into DRAFT, unless a `/` or the word `as` comes right after it, or
-the crate, or one it needs, has a `macro_rules!`.
-
-Signed integers, `u128`, `char`, `&str` and `String` can be read now. The texts that Couplet tries are plain
-ASCII. A ONE-LINER needs the same proof there as with an `Option`.
-
-`couplet read` prints Margin Notes on one function: at a few inputs, results the contract allows and results it
-refuses. AnTT checks each one.
-
-`couplet compare` prints the Second Edition of a crate: what its new contracts take away from callers of the old
-ones, and what they add. It compares two folders, or a crate with an older commit of itself.
-
-Two parameters without a name, as in `fn f(_: u8, _: bool)`, no longer stop Couplet, and neither does an attribute
-like `#[allow(unused)]` on a parameter. Before, the first was a Python error, and the second turned its whole crate
-into DRAFT.
-
-If Couplet itself crashes, it exits 2 now. Before, that was 1, as for a loose contract.
+Run older verdicts again. Couplet is stricter now, so some contracts go from ONE-LINER to DRAFT. Every input that
+`requires` allows should have a result that passes. 0.7.0 only tried a few inputs, so a ONE-LINER could hide one where
+nothing does. Now Couplet asks AnTT to prove it for every allowed input. If AnTT can't, and names an input that Couplet
+can't try, it's a DRAFT. That doesn't mean the contract is wrong. If AnTT proves that nothing passes at an input, it's
+a WRITER'S BLOCK. Otherwise, if every input tried has a result, it stays a ONE-LINER, and its line says that the others
+weren't checked.
 
 Six published ONE-LINERs are DRAFT now: zlib's `load16`, `load32` and `load64`, and `match8`, `match16` and `match32`
-with the contracts from Open Rattle PR 1060. At most one result passes, as before. But the prover stopped at its own
-limit, so Couplet can't tell whether every input has one. It doesn't mean the contracts are wrong. The prover named an
-input that Couplet can't try, and a ONE-LINER must not hide an input with no answer.
+with the contracts from Open Rattle PR 1060. AnTT still proves that at most one result passes, but not that every input
+has one. A crate that may use `include_bytes!` is DRAFT too, since Couplet's copy could give it other bytes.
+
+What it can check now:
+- Signed integers, `u128`, `char`, `&str`, `String`, `Option`, `Result`, tuples, arrays of up to 96 items, `Vec`,
+  slices of any integer, and your own structs and enums made of those.
+- `&T`, `&mut T`, `&self` and `&mut self`, and results that are `&T`. A contract that allows two different new values
+  behind a `&mut` is a COUPLET.
+- With any of these, a ONE-LINER needs the proof that every input has a result, or it's a DRAFT. If the proof stops at
+  lists of a million items, the line says so.
+- `ensures { ⊤ }` on a number. Any result passes, and it can be a COUPLET now. Before, it was a DRAFT.
+- More contracts that are written case by case, like `x < lo → result ≡ lo`, or that use a spec that calls itself.
+- Crates with two `impl` blocks for one type, and usually those with a variable called `file`. Before, they were DRAFT.
+- Crates in any folder, with the Rattle Foundation's prebuilt compiler for 64-bit x86 Linux. A GitHub Action can do
+  that on every push.
+
+In Rattle's tests and examples, it reads 72 of the 352 public functions that `scan.py` counts. 0.7.0 read 39.
+
+New commands:
+- `skim` takes a quick look, even before Rattle accepts the crate's functions. What it says is likely, never a verdict.
+- `hunt` runs the functions on small inputs, and looks for one that the contract allows and that breaks the code.
+  Finding nothing isn't a proof.
+- `read` shows results that a contract allows and refuses, at a few inputs.
+- `compare` says what callers lose and gain when a contract changes.
+
+For your scripts: if Couplet itself crashes, it exits 2 now. Before, that was 1, as for a COUPLET. And in the JSON, a
+DRAFT with the reason `no_answer` may have no `example`.
+
+What it can't do yet:
+- Read floats, functions generic over a type, functions that return a `&mut`, or types that are generic, have a ghost
+  field or a model of their own, or come from another crate.
+- Read functions in traits, generic `impl`s or `mod` blocks. `check` says how many it left out.
+- Use `strengthen` or `--keep` on a function with a `&` or `&mut`, other than a `&str` or a slice like `&[u8]`.
+- Try texts that aren't plain ASCII.
+- Notice when a definition changes in another crate, under a contract you accepted.
+- Tell whether a contract asks for the right answer. It only looks at how many pass.
 
 ## 0.7.0 (2026-12-23)
 

@@ -38,7 +38,7 @@ is_max x y r = (x ≤ r) × (y ≤ r) × ((r ≡ x) ⊎ (r ≡ y))
 ```
 $ ./couplet check examples/bigger_weak examples/bigger_fixed
 ...
-couplet 0.7.0: 2 functions in 2 crates
+couplet 0.8.0: 2 functions in 2 crates
 
   bigger_weak::bigger   COUPLET         x=0 y=0 → both 1 and 0 pass; Rattle verified bodies returning 1 and 0
   bigger_fixed::bigger  ONE-LINER       proved by omega
