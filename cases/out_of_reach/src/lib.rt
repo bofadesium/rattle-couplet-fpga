@@ -1,7 +1,7 @@
 #![targets("x86_64-linux")]
 
-// Each of these has an input where nothing passes, and it's one that Couplet can't try or doesn't find. So none of them may
-// ever be a ONE-LINER. The bodies never return, so Rattle accepts them.
+// Each of these has an input where nothing passes, and for all but one it's an input that Couplet can't try or doesn't find. So
+// none of them may ever be a ONE-LINER. The bodies never return, so Rattle accepts them.
 
 use alloc::vec::Vec;
 
@@ -50,7 +50,7 @@ pub fn unwrap(w: Wrap) -> u64
     ensures { (i : ℕ) → i * i ≡ 5929 → result ≡ i → ⊥ }
 { loop {} }
 
-// Nothing passes for a list with a number above 255.
+// Nothing passes for a list with a number above 255. This is the only one here that Couplet finds.
 pub fn narrow(s: &[u32]) -> Vec<u8>
     ensures { result ≡ s.now }
 { loop {} }

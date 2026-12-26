@@ -1,14 +1,20 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.shut_spec.specs use room
+from Rattle.shut_spec.specs use room, most
+from native.Bool use eqb
+from std.Bool use cond
 from std.Path use refl, ◌≡◌
 
--- Rattle needs this to prove the bodies.
+-- Rattle needs these to prove the bodies.
 pub room-is : (blocks : ℕ) → room blocks ≡ blocks * 16
 unfolding room
 room-is blocks = refl
 
-pub ruleset default_tactic = (auto, room-is)
+pub most-is : (size : ℕ) → most size ≡ cond (eqb size 77) 9 (size / 16 + 1)
+unfolding most
+most-is size = refl
+
+pub ruleset default_tactic = (auto, room-is, most-is)

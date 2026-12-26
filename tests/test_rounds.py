@@ -45,6 +45,8 @@ class Rounds(unittest.TestCase):
 
         def build(copy, target, timeout):
             text = (copy / "proofs/Couplet.antt").read_text()
+            if re.search(r"\npub couplet-(?:part|answer-nearby|answer-edge)", text):   # the search beside an answer finds nothing here. Beside tests it
+                return False, errors(text, "pub couplet-"), 0
             self.builds.append(text)
             if len(self.builds) == 1:
                 output = errors(text, "couplet-probe")
@@ -274,6 +276,7 @@ class Rounds(unittest.TestCase):
         f = c.Function("f", [], "u8", "", True, True, 0)
         reasons = {"step limit reached": "a tactic hit its step limit",
                    "x < 5 does not follow": "omega and grind found no proof",
+                   "`omega` does not read the entry `h`": "omega and grind found no proof",
                    "wrong type": "AnTT refused the lemma: wrong type"}
         for error, reason in reasons.items():
             failed = {("unique", "f"): [error]}
@@ -401,6 +404,9 @@ class Slices(unittest.TestCase):
         self.assertIn("run-returns-clause-equal known = grind_qf", proof)
         self.assertNotIn("other", proof)
         self.assertNotIn("loop", proof)
+        two = c.witness_proof(output.replace("other", "run"), "demo", fn)
+        self.assertEqual(re.findall(r"^pub (\S+)", two, re.M), ["run-returns", "run-returns-clause-equal"])
+        self.assertLess(two.rindex("\nfrom "), two.index("\npub "))   # AnTT wants every `from` above the first definition
 
     def test_byte_inputs(self):
         fn, = c.read_functions("pub fn size(x: & [ u8 ]) -> usize ensures { true } { 0 }")
@@ -959,21 +965,22 @@ class TypesAndFiles(unittest.TestCase):
     def test_types_that_couplet_reads(self):
         for ty, same in (("Option<u8>", None), ("core::option::Option<u8>", "Option<u8>"), ("Result<u8, ()>", None), ("(u8, bool)", None), ("(u8,)", None),
                          ("[u8; 4]", None), ("&[u32]", None), ("Vec<u16>", None), ("Option<(u8, Option<bool>)>", None), ("Point", None), ("Metres", None),
-                         ("Shape", None), ("crate::Shape", "Shape"), ("Line", None), ("[Shape; 2]", None), ("( u8 ,bool )", "(u8, bool)")):
+                         ("Shape", None), ("crate::Shape", "Shape"), ("Line", None), ("[Shape; 2]", None), ("( u8 ,bool )", "(u8, bool)"),
+                         ("&[bool]", None), ("&[char]", None), ("&[String]", None), ("&[Vec<u8>]", None), ("&[ crate::Point ]", "&[Point]"),
+                         ("&[[u8; 4]]", None), ("[[u8; 4]; 2]", None), ("&[(u8, [Shape; 2])]", None), ("&[&[u8]]", None), ("Option<&[Line]>", None)):
             with self.subTest(ty=ty):
                 f, = c.read_functions(self.OWN + f"pub fn f(x: {ty}) -> {ty} ensures {{ true }} {{ x }}")
                 self.assertIsNone(f.skip)
                 self.assertEqual((f.params, f.ret), ([("x", same or ty)], same or ty))
 
     def test_types_that_couplet_leaves_alone(self):
-        for ty in ("Option<f32>", "f64", "&[char]", "&[String]", "&mut f32", "&()", "Option<&u8>", "&&u8", "Option<T>", "Point<u8>", "&[bool]", "&[Vec<u8>]", "[u8; 97]", "[u8; N]", "Box<u8>",
-                   "Option<Option>", "Result<u8>", "dyn Shape", "Missing"):
+        for ty in ("Option<f32>", "f64", "&[f32]", "&mut f32", "&()", "&[()]", "Option<&u8>", "&[&u8]", "&&u8", "Option<T>", "Point<u8>", "[u8; 129]", "[u8; N]", "[[u8; N]; 2]",
+                   "&[[u8; N]]", "Box<u8>", "Option<Option>", "Result<u8>", "dyn Shape", "Missing"):
             with self.subTest(ty=ty):
                 f, = c.read_functions(self.OWN + f"pub fn f(x: {ty}) -> u8 ensures {{ true }} {{ 0 }}")
                 self.assertIn("is unsupported", f.skip)
         for hidden in ("pub struct Node { next: Option<Node> }", "pub struct Node { a: T }", "pub struct Node { ghost a: u8 }", "pub struct Node<T> { a: u8 }",
-                       "pub enum Node { #[cfg(test)] A, B }", "pub enum Node { A(f32) }", "pub struct Node;", "pub enum Node {}",
-                       "pub struct Node { a: u8 } impl Model for Node { }"):
+                       "pub struct Node<T>;", "pub enum Node { #[cfg(test)] A, B }", "pub enum Node { A(f32) }", "pub enum Node {}"):
             with self.subTest(hidden=hidden):
                 f, = c.read_functions(hidden + " pub fn f(x: Node) -> u8 ensures { true } { 0 }")
                 self.assertIn("is unsupported", f.skip)
@@ -1072,6 +1079,32 @@ class TypesAndFiles(unittest.TestCase):
         self.assertEqual(c.used_up("x", "Point"), "")
         self.assertEqual(c.used_up("x", "Option<Metres>"), "match x { None => {  }, Some(q0_0) => { match q0_0 { Metres(_) => {  } } } }")
 
+    def test_a_body_looks_into_values_inside_others(self):
+        # A pattern has no `&` in it, because it looks through references by itself. It can't look into a Vec or a text, so each of those
+        # inside another value gets a name, and then a test of its own. An owned one gets a `&` first: a trait of the crate can have an `as_slice(self)`.
+        c.read_functions("pub struct Bag { pub items: Vec<u8>, pub on: bool } #[derive(Clone, Copy)] pub struct Pair { pub a: u8, pub b: u8 } pub struct Kept { pub a: u8 }")
+        for ty, value, refs, text in (
+                ("&[&[u8]]", [[1], []], {}, "if let [[1], []] = x { return 1; }"), ("&[Pair]", [{"a": 1, "b": 2}], {}, "if let [Pair { a: 1, b: 2 }] = x { return 1; }"),
+                ("&[Kept]", [{"a": 1}], {}, "if let [Kept { a: 1 }] = &x { return 1; }"), ("Option<&[u8]>", ["Some", []], {}, "if let Some([]) = x { return 1; }"),
+                ("Vec<bool>", ["true"], {"x": "&"}, "if let [true] = x.as_slice() { return 1; }"), ("String", [97], {"x": "&"}, "if let [97] = x.as_bytes() { return 1; }"),
+                ("Option<u8>", ["None"], {"x": "&"}, "if let None = *x { return 1; }"),
+                ("Option<Vec<u8>>", ["Some", [1, 2]], {}, "if let Some(couplet_0) = &x { if let [1, 2] = couplet_0.as_slice() { return 1; } }"),
+                ("Option<Vec<u8>>", ["Some", []], {"x": "&"}, "if let Some(couplet_0) = &*x { if let [] = couplet_0.as_slice() { return 1; } }"),
+                ("Bag", {"items": [7], "on": "true"}, {}, "if let Bag { items: couplet_0, on: true } = &x { if let [7] = couplet_0.as_slice() { match x { Bag { items: _, on: _ } => {  } } return 1; } }"),
+                ("&[&str]", [[97], []], {}, "if let [couplet_0, couplet_1] = &x { if let [97] = couplet_0.as_bytes() { if let [] = couplet_1.as_bytes() { return 1; } } }"),
+                ("String", [97], {}, "if let [97] = (&x).as_bytes() { return 1; }"), ("&str", [97], {}, "if let [97] = x.as_bytes() { return 1; }"),
+                ("Vec<Vec<Vec<u8>>>", [[[1], []], [[2]]], {}, "if let [couplet_0, couplet_1] = (&x).as_slice() { if let [couplet_3, couplet_4] = couplet_0.as_slice() { "
+                 "if let [1] = couplet_3.as_slice() { if let [] = couplet_4.as_slice() { if let [couplet_2] = couplet_1.as_slice() { if let [2] = couplet_2.as_slice() { return 1; } } } } } }")):
+            with self.subTest(ty=ty, value=value, refs=refs):
+                f = c.Function("f", [("x", ty)], "u8", "", True, False, 0)
+                f.refs = refs
+                self.assertEqual(" ".join(c.witness_body(f, {"inputs": {"x": value}, "r": 1, "s": 2}, "r").split()), " ".join(text.split()))
+
+    def test_a_const_fn_is_read_like_any_other(self):
+        rest = "() -> u8 ensures { ⊤ } { 0 } "
+        functions = c.read_functions(f"pub const fn a{rest} pub const unsafe fn b{rest} pub unsafe fn c{rest} pub async fn d{rest} pub const fn e() -> u8 {{ 0 }}")
+        self.assertEqual({f.name: f.skip for f in functions}, {"a": None, "b": "unsupported unsafe fn", "c": "unsupported unsafe fn", "d": "unsupported async fn", "e": "no ensures"})
+
     def test_a_type_named_in_a_ghost_block(self):
         # The `use` in there is AnTT's. It brings a name into contracts, and defines nothing in Rust.
         own = "ghost { from Rattle.x.types use Point, Shape };" + self.OWN + "pub fn f(x: Point) -> Shape ensures { true } { Shape::Dot }"
@@ -1098,6 +1131,134 @@ class TypesAndFiles(unittest.TestCase):
             (src / "other.rt").write_text("use crate::P;\nimpl P { pub fn four(self) -> u8 ensures { result ≡ self.x } { self.x } }")
             found = c.read_crate(Path(folder), src / "lib.rt")
         self.assertEqual([f.cname for f in found], ["impl-P-one", "impl-P-3-three", "other-impl-P-four"])
+
+    def test_what_rattle_calls_an_impl_block(self):
+        """The words in its header, each from its first plain letter or digit on. So two types can share a name, and then the second block gets a number."""
+        def called(header):
+            text = header.replace("->", "  ")
+            name, start = c.impl_head(text, c.IMPL_START.match(text).end())
+            self.assertEqual(text[start:], "{ }")
+            return name
+        for header, name in (("impl P { }", "impl-P"), ("impl _P { }", "impl-P"), ("impl __ { }", "impl"), ("impl Größe { }", "impl-Gr-e"), ("impl crate::a::P { }", "impl-crate-a-P"),
+                             ("impl<'a> Ord for P<'a> { }", "impl-Ord-for-P-a"), ("impl<level l, T: Into<Vec<T>>> Buf<l, T> { }", "impl-Buf-T"), ("impl<level l> Buf<l> { }", "impl-Buf"),
+                             ("impl From<fn(u8) -> u8> for P as ByHand { }", "impl-From-fn-u8-u8-for-P-as-ByHand"), ("impl Buf<{ 4 }> where P: Copy { }", "impl-Buf-4"),
+                             ("impl Buf<{ 8 / 2 }, 3> { }", "impl-Buf-8"), ("impl Fits for [u8; { 2 }] { }", "impl-Fits-for-u8-2")):
+            with self.subTest(header=header):
+                self.assertEqual(called(header), name)
+        self.assertIsNone(c.impl_head("impl Trait for P;", 5))
+        for clause, later in (("l >= 1", "1 < 2"), ("l <= 4", "2 > 1")):   # neither sign is a bracket, so none further on closes it
+            with self.subTest(clause=clause):
+                found = c.read_functions(f"impl<level l> Copy for Wrap<l> where {clause} {{}} pub fn same(x: u8) -> u8 ensures {{ result ≡ x }} {{ x }}\n"
+                                         f"pub const SMALL: u8 = if {later} {{ 1 }} else {{ 2 }}; pub fn last(x: u8) -> u8 ensures {{ result ≡ x }} {{ x }}")
+                self.assertEqual([f.name for f in found], ["same", "last"])
+        taken = {}
+        self.assertEqual([c.block_name(name, taken) for name in ("impl-P", "impl-P-2", "impl-P", "impl-P", "impl-P-2", "impl", "impl")],
+                         ["impl-P", "impl-P-2", "impl-P-3", "impl-P-4", "impl-P-2-2", "impl", ""])
+
+    def test_two_types_with_one_name_for_their_blocks(self):
+        rest = "(self) -> u8 ensures { ⊤ } { 0 } }"
+        found = c.read_functions(f"pub struct _Buf {{ pub x: u8 }} pub struct Buf {{ pub x: u8 }} impl _Buf {{ pub fn a{rest} impl Buf {{ pub fn b{rest} "
+                                 f"impl Clone for Buf {{ fn clone(&self) -> Buf {{ *self }} }} impl<'a> Buf {{ }} impl _Buf {{ pub fn c{rest}")
+        self.assertEqual([(f.name, f.cname, f.skip) for f in found], [("_Buf::a", "impl-Buf-a", None), ("Buf::b", "impl-Buf-2-b", None), ("_Buf::c", "impl-Buf-4-c", None)])
+        # Without a letter in the header, Rattle takes another kind of name for the second one.
+        found = c.read_functions(f"pub struct __ {{ pub x: u8 }} impl __ {{ pub fn a{rest} impl __ {{ pub fn b{rest} pub fn f(x: u8) -> u8 ensures {{ ⊤ }} {{ 0 }}")
+        self.assertEqual([(f.name, f.skip) for f in found if f.name != "f"], [("__::a", "Couplet can't tell what Rattle calls this `impl __`"), ("__::b", "Couplet can't tell what Rattle calls this `impl __`")])
+        self.assertIsNone(found[-1].skip)
+
+    def without(self, source, *missing):
+        """What a check says about each function of this crate if AnTT doesn't have the names `missing`, and what it asked: [(the proof file, src/lib.rt)]."""
+        builds = []
+
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            builds.append((text, (copy / "src/lib.rt").read_text()))
+            says = []
+            for n, line in enumerate(text.split("\n"), 1):
+                if line.startswith("from ") and (gone := [name for name in re.split(r"[ ,]+", line) if name in missing]):
+                    there = [name for name in re.split(r"[ ,]+", line)[3:] if name not in missing]
+                    like = lambda name: next((f" (did you mean `{one}`?)" for one in there if one.rpartition("-")[2] == name.rpartition("-")[2]), "")
+                    rest = f". Further on in this line, not found: {', '.join(f'`{name}`{like(name)}' for name in gone[1:])}" if gone[1:] else ""
+                    says.append(f"error: module `{line.split()[1]}` has no `{gone[0]}` that can be named from here{like(gone[0]) or ' (names in it that begin alike: `a`, `b`)'}{rest}\n --> Couplet.antt:{n}:1\n")
+            if "\ncouplet-probe" in text:
+                says.append(errors(text, "couplet-probe").replace("refused", "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)").rpartition("found")[0])
+            elif re.search(r"^pub couplet-(?:impossible|vacuous|confirm)", text, re.M):
+                says.append(errors(text, ("pub couplet-impossible", "pub couplet-vacuous", "pub couplet-confirm")).rpartition("found")[0])
+            output = "".join(says)
+            return not says, output + f"found {output.count(' --> ')} errors" * bool(says), 0
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder) / "work"), patch.object(c, "ROOT", Path(folder)), patch.object(c, "build", build):
+            (src := Path(folder) / "demo/src").mkdir(parents=True)
+            (src.parent / "BUILD.bazel").write_text(build_file("rattle_library", "demo"))
+            (src / "lib.rt").write_text(source)
+            report = c.check_crate(src.parent, witness=False, log=lambda _: None)
+        return {e["function"]: (e["verdict"], e.get("why")) for e in report["functions"]}, builds
+
+    def test_rattle_has_to_confirm_the_name_of_a_block(self):
+        """A macro in one block, or a word in its header that Couplet doesn't see, can change which one gets the number. Then Couplet would look at the contract of
+        another method. So in the copy each block has a function of Couplet's in it, and AnTT has to know that one by the block's name."""
+        rest = "(x: u8) -> u8 ensures { result ≡ x } { x }"
+        source = f"pub struct Buf; pub struct _Buf;\nimpl Buf {{ size!(); pub fn a{rest} pub fn b{rest} }}\nimpl _Buf {{\n    pub fn a{rest}\n}}\nimpl Buf {{ }}\npub fn c{rest}\n"
+        says, builds = self.without(source)
+        self.assertEqual(says, dict.fromkeys(("Buf::a", "Buf::b", "_Buf::a", "c"), ("tight", None)))
+        for text, rust in (builds[0], builds[1], builds[-1]):   # first of all, with the questions, and with the winning proofs
+            self.assertIn("\nfrom Rattle.demo.crate.contracts use impl-Buf-couplet_block_1-ensures\n", text)
+            self.assertIn("\nfrom Rattle.demo.crate.contracts use impl-Buf-2-couplet_block_0-ensures\n", text)
+            self.assertIn(f"pub fn b{rest}  fn couplet_block_1() {{}} }}\nimpl _Buf {{\n    pub fn a{rest}\n fn couplet_block_0() {{}} }}\nimpl Buf {{ }}\n", rust)   # and no line moves
+        for missing, gone in ((("impl-Buf-couplet_block_1-ensures",), ("Buf::a", "Buf::b")), (("impl-Buf-2-couplet_block_0-ensures",), ("_Buf::a",)),
+                              (("impl-Buf-couplet_block_1-ensures", "impl-Buf-2-couplet_block_0-ensures"), ("Buf::a", "Buf::b", "_Buf::a"))):
+            with self.subTest(missing=missing):
+                says, builds = self.without(source, *missing)
+                self.assertEqual({name for name, (verdict, _) in says.items() if verdict != "tight"}, set(gone))
+                if "_Buf::a" in gone:
+                    self.assertEqual(says["_Buf::a"][1], "not checked: Rattle doesn't call its contract impl-Buf-2-a, and Couplet can't tell which one it is")
+                self.assertFalse(any(name in builds[-1][0] for name in missing))
+
+    def test_a_contract_with_another_name(self):
+        """If an item above has a function's name too, Rattle calls the function `item-2::size`. That's no reason to give up on the others."""
+        source = "pub struct size { pub n: u8 } pub fn size(x: u8) -> u8 ensures { result ≡ x } { x } pub fn alone(x: u8) -> u8 ensures { result ≡ x } { x }"
+        for missing in (("size-ensures", "size-requires"), ("alone-ensures", "alone-requires", "size-ensures", "size-requires")):
+            with self.subTest(missing=missing):
+                says, builds = self.without(source, *missing)
+                self.assertEqual(["couplet-probe" in text for text, _ in builds[:3]], [True, len(missing) == 2, False][:len(builds[:3])])   # AnTT names all of them at once
+                self.assertEqual(says["size"], ("unknown", "not checked: Rattle doesn't call its contract size, and Couplet can't tell which one it is"))
+                self.assertEqual(says["alone"][0], "tight" if len(missing) == 2 else "unknown")
+
+    def test_a_function_with_the_name_of_a_type(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (src := Path(folder) / "src").mkdir()
+            (src / "lib.rt").write_text("pub mod other; pub fn size(x: u8) -> u8 ensures { ⊤ } { x }")
+            (src / "other.rt").write_text("pub struct size(u8); pub fn f(x: size) -> u8 ensures { ⊤ } { 0 }")
+            found = c.read_crate(Path(folder), src / "lib.rt")
+            c.write_type_checks(Path(folder), found, {})
+            self.assertRegex((src / "lib.rt").read_text(), r"let _f: fn\(u8\) -> u8 = self::size; }\n$")   # and not `crate::other::size`
+
+    def test_a_name_that_is_one_of_rusts_own_words(self):
+        f, g = c.read_functions("#[total] pub fn r#match(x: u8) -> u8 ensures { ⊤ } { x } pub fn r(x: u8) -> u8 ensures { ⊤ } { x }")
+        self.assertEqual([(f.name, f.skip, f.total), (g.name, g.skip, g.total)], [("r#match", "its name is one of Rust's own words", True), ("r", None, False)])
+
+    def test_what_a_function_is_generic_over(self):
+        for given, why in (("const N: usize", "generic over a number"), ("level l, const N: usize", "generic over a number"), ("T: Copy, const N: usize", "generic over a type (its contract takes the type and its trait members)"),
+                           ("level l", None), ("'a", None)):
+            with self.subTest(given=given):
+                f, = c.read_functions(f"pub fn f<{given}>(x: u8) -> u8 ensures {{ ⊤ }} {{ x }}")
+                self.assertEqual(f.skip, why)
+
+    def test_every_way_to_write_total(self):
+        for marks, total in (("#[total]\n", True), ("#[total] ", True), ("#[total] #[inline]\n", True), ("#[inline]\n#[total]\n", True), ("#[total]\n// why\n#[inline]\n", True), ("#[total]\n/// Twice.\n#[inline]\n", True),
+                             ("#[total]\n#[allow(\n    unused,\n)]\n", True), ("#[ total ]\n", True), ("# [total]\n", True), ("", False), ("// #[total]\n", False), ("#[doc = \"#[total]\"]\n", False),
+                             ("#[total] fn g() {} ", False), ("#[total]\nconst N: u8 = 3; ", False), ("#[inline(total)]\n", False), ("#![total]\n", False)):   # the last one is for the whole crate, see `total_on_top`
+            with self.subTest(marks=marks):
+                f, = [f for f in c.read_functions(f"{marks}pub fn f(x: u8) -> u8 ensures {{ ⊤ }} {{ x }}") if f.name == "f"]
+                self.assertEqual(f.total, total)
+
+    def test_a_type_with_no_end_in_sight(self):
+        deep = lambda n: "Option<" * n + "u8" + ">" * n
+        f, = c.read_functions(f"pub fn f(x: {deep(3000)}) -> u8 ensures {{ ⊤ }} {{ 0 }}")
+        self.assertRegex(f.skip, r"^parameter x: (Option<)+\w* …$")
+        self.assertLess(len(f.skip), 310)
+        self.assertEqual(c.read_type(deep(60), set()), deep(60))
+        for ty in ("(" * 200 + "u8" + ",)" * 200, "&" * 200 + "u8", "[" * 200 + "u8" + "; 2]" * 200):
+            self.assertIsNone(c.read_type(ty, set()))
 
     def test_words_that_antt_keeps_for_itself(self):
         c.read_functions("pub struct Packet { data: u8, open: u8, size: u8 } pub enum Token { Type, Data(u8) } pub struct Type { a: u8 }")
@@ -1325,8 +1486,10 @@ class TypesAndFiles(unittest.TestCase):
         with_comment = "// couplet_is_u8\npub fn ok(x: u8) -> u8 ensures { true } { x }"
         self.assertIsNone(c.read_functions(with_comment)[0].skip)
 
-        with_name = "fn couplet_is_x() {}\npub fn blocked(x: u8) -> u8 ensures { true } { x }"
-        self.assertIn("couplet_is_", c.read_functions(with_name)[0].skip)
+        for own in ("fn couplet_is_x() {}", "fn couplet_has_model() {}", "fn couplet_block_0() {}", "struct CoupletHolds0;", "struct CoupletT;"):   # it writes such names itself
+            with self.subTest(own=own):
+                self.assertIn("begins like one of Couplet's own", c.read_functions(f"{own}\npub fn blocked(x: u8) -> u8 ensures {{ true }} {{ x }}")[0].skip)
+        self.assertIsNone(c.read_functions("struct Couplet; fn my_couplet_is() {}\npub fn ok(x: u8) -> u8 ensures { true } { x }")[0].skip)
 
     def test_read_crate_cross_file_clash_and_no_u8_leak(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1353,7 +1516,7 @@ class TypesAndFiles(unittest.TestCase):
             self.assertIn("Q", c.STRUCTS)
 
     def test_a_model_in_another_file(self):
-        # A contract sees the model, here a number, and Couplet would see the enum. So nothing that holds a Mode is readable.
+        # A contract sees the model, here a number, and not the enum. So Couplet takes a Mode for something that hides its insides.
         with tempfile.TemporaryDirectory() as folder:
             src = Path(folder) / "src"
             src.mkdir()
@@ -1365,9 +1528,10 @@ class TypesAndFiles(unittest.TestCase):
                 pub fn plain(x: u8) -> u8 ensures { result ≡ x } { x }""")
             (src / "model.rt").write_text("use crate::Mode;\nimpl core::marker::Model for Mode { ghost Value = { ℕ }; ghost Slow = { 3 }; ghost Fast = { 4 }; }")
             found = {f.name: f.skip for f in c.read_crate(Path(folder), src / "lib.rt")}
-        self.assertIsNone(found.pop("plain"))
-        self.assertEqual(set(found), {"Mode::number", "list", "set_up", "size"})
-        self.assertEqual(set(found.values()), {"uses a type that has its model in another file"})
+            self.assertEqual((c.HIDDEN, c.STRUCTS["Mode"], "Mode" in c.ENUMS), ({"Mode": []}, None, False))
+            self.assertEqual([c.hides(ty) for ty in ("Mode", "Setup", "Option<Setup>", "u8")], [True, True, True, False])
+        self.assertEqual(found.pop("list"), "a [Mode; 1] is a list of something that hides its insides")
+        self.assertEqual(found, dict.fromkeys(("Mode::number", "set_up", "size", "plain")))
 
     def test_root_file_and_module_walk(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1413,7 +1577,7 @@ class TypesAndFiles(unittest.TestCase):
             info = c.write_type_checks(copy, [f_ok, f_bad], orig)
             text = (src / "lib.rt").read_text().splitlines()
             for line_no, ty in info[Path("lib.rt")]["lines"].items():
-                self.assertIn(f"= {ty.name};" if isinstance(ty, c.Function) else f"fn couplet_is_{ty}(", text[line_no - 1])
+                self.assertIn(f"= self::{ty.name};" if isinstance(ty, c.Function) else f"fn couplet_is_{ty}(", text[line_no - 1])
             bad_line = next(n for n, t in info[Path("lib.rt")]["lines"].items() if t == "u8")
             lemmas = c.Lemmas("demo", [f_ok, f_bad], type_imports=[info[Path("lib.rt")]["import"]])
             output = f"error: mismatched types\n --> playground/demo/src/lib.rt:{bad_line}:1\n"
@@ -1423,11 +1587,15 @@ class TypesAndFiles(unittest.TestCase):
 
             # Import matching must not confuse `couplet_is_u8-ensures` with `a-couplet_is_u8-ensures`.
             multi = {
-                Path("lib.rt"): {"import": "couplet_is_u8-ensures", "lines": {}},
-                Path("a.rt"): {"import": "a-couplet_is_u8-ensures", "lines": {}},
+                Path("lib.rt"): {"import": "couplet_is_u8-ensures", "lines": {}, "asks": {}, "types": []},
+                Path("a.rt"): {"import": "a-couplet_is_u8-ensures", "lines": {}, "asks": {}, "types": []},
             }
             imp_err = "error: missing `a-couplet_is_u8-ensures`\n --> Couplet.antt:2:1\n"
             self.assertEqual(c.type_check_failures(imp_err, multi, lemmas), (set(), {Path("a.rt")}))
+            # And a name that AnTT only suggests is there.
+            for hint in ("did you mean `couplet_is_u8-ensures`?", "names in it that begin alike: `a-couplet_is_u8-ensures`, `couplet_is_u8-ensures`"):
+                imp_err = f"error: module `Rattle.demo.contracts` has no `couplet_is-ensures` that can be named from here ({hint})\n --> Couplet.antt:2:1\n"
+                self.assertEqual(c.type_check_failures(imp_err, multi, lemmas), (set(), set()))
 
             # Dropping all functions restores the file.
             c.write_type_checks(copy, [], orig)
@@ -1496,10 +1664,10 @@ class HashFiles(unittest.TestCase):
     def test_files_that_count(self):
         with tempfile.TemporaryDirectory() as folder:
             crate = Path(folder)
-            names = ["BUILD.bazel", "defs.bzl", "src/lib.rt", "src/table.bin", "specs/Lib.antt", "lemmas/A.antt",
+            names = ["BUILD.bazel", "defs.bzl", "src/lib.rt", "src/table.bin", "src/.table.bin", "specs/.gitkeep", "specs/Lib.antt", "lemmas/A.antt",
                      "proofs/Impls.antt", "proofs/Impls/P.antt", "mylib/src/Lib.antt", "mylib/antt-project.json",
                      "proofs/more/BUILD.bazel", "proofs/more/src/Lib.antt"]
-            for name in names + ["proofs/Lib.antt", "README.md"]:
+            for name in names + ["proofs/Lib.antt", "README.md", "src/.lib.rt.swp", "src/lib.rt~", "src/#lib.rt#", "specs/.Lib.antt.swp"]:
                 (crate / name).parent.mkdir(parents=True, exist_ok=True)
                 (crate / name).write_text("fn f() {}")
             base = c.contract_files(crate)
@@ -1712,20 +1880,71 @@ class Strangers(unittest.TestCase):
                            ("e/src/m.rs", '#[path = "y.txt"]\nmod y;')):
             with self.subTest(name=name, text=text):
                 self.assertIn("Couplet can't", self.asks({**files, name: text}))
+        for name in ("std", "core", "alloc"):   # `::std::string::String` would be another String then
+            self.assertIn(f"//{name} has the name of a crate of Rattle's own", self.asks({**files, "x/BUILD.bazel": build("x", f'["//{name}"]'), f"{name}/BUILD.bazel": build(name, "[]"), f"{name}/src/lib.rt": ""}))
+
+    @staticmethod
+    def build_of(name, deps="[]", more=""):
+        return f'load("//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "{name}", deps = {deps}{more})\n'
+
+    def gives_up(self, files):
+        """Whether anything in the build of the crate `x` may end without a result, in a checkout with these files. It needs the crate `a`."""
+        files = {"x/BUILD.bazel": self.build_of("x", '["//library/std", "//a"]'), "x/src/lib.rt": "fn f() -> u8 { 1 }",
+                 "a/BUILD.bazel": self.build_of("a"), "a/src/lib.rt": "pub fn not_out_of_memory_yet() {}", **files}
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder)):
+            for name, text in files.items():
+                (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / name).write_text(text)
+            crates = c.crates_in_build(Path(folder) / "x")
+            self.assertEqual([shown for shown, _, _ in crates], ["the crate", "//a"])
+            return c.may_give_up(crates, c.code_of(crates))
 
     def test_a_crate_that_runs_out_of_memory_on_purpose(self):
         # Rattle accepts that in a `#[total]` function too, so there its proof doesn't say that a result exists.
-        def build(name, deps):
-            return f'load("//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "{name}", deps = {deps})\n'
-        files = {"x/BUILD.bazel": build("x", '["//library/std", "//a"]'), "x/src/lib.rt": "// Not out_of_memory, that's only a comment.\nfn f() -> u8 { 1 }",
-                 "a/BUILD.bazel": build("a", "[]"), "a/src/lib.rt": "pub fn not_out_of_memory_yet() {}"}
-        self.assertIsNone(self.asks(files, c.GIVES_UP, c.GIVES_UP))
-        self.assertIsNotNone(self.asks({**files, "x/src/lib.rt": "use std::alloc::handle_alloc_error as stop;"}, c.GIVES_UP))   # one pattern is enough
-        for place, text in (("x", "fn f() -> u8 { std::alloc::out_of_memory() }"), ("x", "use std::alloc::handle_alloc_error as stop;"),
-                            ("a", "pub fn stop() -> ! { std::alloc::out_of_memory() }"),
-                            ("a", "macro_rules! stop { () => { unsafe { core::operations::heap_overflow() } } }")):
-            with self.subTest(place=place, text=text):
-                self.assertIsNotNone(self.asks({**files, f"{place}/src/lib.rt": text}, c.GIVES_UP, c.GIVES_UP))
+        for text in ("fn f() -> u8 { std::alloc::out_of_memory() }", "use std::alloc::handle_alloc_error as stop;", "pub fn stop() -> ! { std::alloc::out_of_memory() }",
+                     "macro_rules! stop { () => { unsafe { core::operations::heap_overflow() } } }", 'const A: &str = "//"; use std::alloc::{self, out_of_memory as stop};'):
+            for place in ("x", "a"):
+                with self.subTest(text=text, place=place):
+                    self.assertTrue(self.gives_up({f"{place}/src/lib.rt": text}))
+                    self.assertTrue(self.gives_up({f"{place}/src/deep/more.rt": text}))
+        for text in ("// Not out_of_memory, that's only a comment.", "/* handle_alloc_error */ fn f() {}", 'const WHY: &str = "out_of_memory";', "fn out_of_memory_yet() {}"):
+            with self.subTest(text=text):
+                self.assertFalse(self.gives_up({"x/src/lib.rt": text}))
+
+    def test_foreign_functions(self):
+        """They have no body that Rattle could check, so it takes each one at its word, and C's `abort` keeps any promise. There are too many ways to make one
+        of them total, so any block of them counts."""
+        for text in ('unsafe extern "C" { #[total] safe fn abort() -> !; }', "unsafe extern { #[total] safe fn abort() -> !; }",
+                     'unsafe extern "C" { safe fn abort() -> ! total_if { ⊤ } panics_only_if { ⊥ }; }', 'extern "C" { #[cfg_attr(all(), total)] fn abort() -> !; }',
+                     'unsafe extern "C" /* the { C } library */ { #[total] safe fn abort() -> !; }', 'unsafe extern "C" // the C library\n{ #[total] safe fn abort() -> !; }',
+                     'unsafe extern r#"C"# { more! { x } }', 'macro_rules! m { ($abi:literal, $n:ident) => { unsafe extern $abi { #[total] safe fn $n() -> !; } } }',
+                     'macro_rules! m { ($e:tt) => { unsafe $e "C" { #[total] safe fn abort() -> !; } } } m!(extern);', 'macro_rules! m { ($b:tt) => { unsafe extern "C" $b } }'):
+            for place in ("x", "a"):
+                with self.subTest(text=text, place=place):
+                    self.assertTrue(self.gives_up({f"{place}/src/lib.rt": text}))
+        for text in ('#[total] extern "C" fn f() -> u8 { 1 }', "pub unsafe extern fn f() {}", "extern crate alloc;", "extern  crate alloc as heap;", '// extern "C" { }', "type F = extern \"C\" fn(u8);"):
+            with self.subTest(text=text):
+                self.assertFalse(self.gives_up({"x/src/lib.rt": text}))
+
+    def test_sums_that_give_up(self):
+        """`std::alloc::sum` and `checked_size` give up if the number doesn't fit. Most crates that say `alloc` mean the library with `Vec` in it, and most that
+        say `sum` mean one of their own. So it takes both, maybe in two crates."""
+        for text in ("fn f(a: usize) -> usize { std::alloc::sum(a, 1) }", "use std::alloc::{checked_size, Layout};", "use std::{alloc as a}; fn f() { a::sum(1, 2) }",
+                     "use alloc::alloc::sum;", "use std::alloc::*; fn f(a: usize) -> usize { sum(a, 1) }", "extern crate alloc; use alloc::alloc as a; fn f() { a::sum(1, 2) }"):
+            with self.subTest(text=text):
+                self.assertTrue(self.gives_up({"x/src/lib.rt": text}))
+        self.assertTrue(self.gives_up({"x/src/lib.rt": "fn f() { a::a::sum(1, 2) }", "a/src/lib.rt": "pub use std::alloc as a;"}))
+        self.assertTrue(self.gives_up({"x/src/lib.rt": "mod b; use std::alloc::*;", "x/src/b.rt": "fn f() { super::sum(1, 2) }"}))
+        for text in ("fn sum(a: u8, b: u8) -> u8 { a }", "use alloc::vec::Vec; fn f() -> u8 { sum(1, 2) }", "use alloc :: string::String; fn checked_size() {}", "use std::alloc::Layout;"):
+            with self.subTest(text=text):
+                self.assertFalse(self.gives_up({"x/src/lib.rt": text}))
+
+    def test_a_crate_that_rattle_does_not_prove(self):
+        """Then its marks are only a claim. `check` turns down a crate that says so itself, but one that it needs can."""
+        for more in (', unproved = ["m"]', ", proves_on_build = False", ", proved = False"):
+            with self.subTest(more=more):
+                self.assertTrue(self.gives_up({"a/BUILD.bazel": self.build_of("a", more=more)}))
+        self.assertFalse(self.gives_up({"a/BUILD.bazel": self.build_of("a", more=', edition = "2024"')}))
 
     def test_a_path_attribute_stops_the_crate(self):
         # It loads any file in src/. Couplet would never open `real.txt`, and its functions would go missing in silence.
@@ -1857,6 +2076,16 @@ trait Hidden { fn j(); }
             with self.subTest(text=text):
                 self.assertEqual(c.strip_comments(text), text.replace(hidden, " " * len(hidden)) if hidden else text)
 
+    def test_a_type_named_like_a_clause(self):
+        source = ("struct spec { a: u8 }\nfn mk() -> spec {\n    spec { a: 1 }   // it's one\n}\nfn lent<'a>(s: &'a spec) -> &'a spec\n"
+                  "    requires { ⊤ }\n    ensures named { ⊤ }\n{ s }\nfn far() -> shapes::io { shapes::io { a: 1 } }\n"
+                  "pub fn next(x: u8) -> u8 ensures { result ≡ x } { x }\n")
+        code = c.strip_comments(source)
+        self.assertNotIn("it's", code)
+        self.assertEqual([(f.name, f.has_requires, f.has_ensures, f.half_read, source[f.body_open:f.end][:9]) for f in c.read_functions(source, private=True)],
+                         [("mk", False, False, False, "{\n    spe"), ("lent", True, True, False, "{ s }"), ("far", False, False, False, "{ shapes:"),
+                          ("next", False, True, False, "{ x }")])
+
     def test_two_clauses_in_a_row_that_couplet_does_not_read(self):
         for clauses in ("ghost a: { ℕ } ghost b: { ℕ } requires { x < 9 } ensures { result ≡ x }", "ensures { result ≡ x } ghost a: { ℕ } ghost b′ : { ℕ }",
                         "requires { x < 9 } ghost a: { ℕ } ghost b: { ℕ } ensures { result ≡ x }", 'ensures { result ≡ x } for "C" { ⊤ } for "C" { ⊤ }'):
@@ -1983,7 +2212,7 @@ class Answers(unittest.TestCase):
             if kind in ("every", "direct") and doubt and not everywhere:
                 return doubt
             result = re.search(r"-ensures ct cc(?: \(\w+\))+ \((\d+)\)", lemma)
-            refused = {"vacuous": True, "impossible": True, "confirm": True, "unique": attempt, "allowed": not allowed,
+            refused = {"vacuous": True, "impossible": True, "confirm": "confirm-attempt" not in lemma, "unique": attempt, "allowed": not allowed,
                        "every": not everywhere, "direct": not everywhere,
                        "some": right is None or at not in finds,
                        "answer": not allowed or not result or int(result[1]) != right}
@@ -2215,14 +2444,36 @@ class Answers(unittest.TestCase):
         entry = self.check(crate="cases/no_memory", only="square")
         self.assertEqual(entry["verdict"], "tight")
         self.assertTrue(entry["existence"].startswith("total and verified; a result confirmed"))
-        # For the newer types Rattle's proof counts, but not in a crate that can run out of memory on purpose.
+        # Rattle's own proof counts, but not in a crate that can run out of memory on purpose.
+        by_rattle = "total and verified; a result exists for every allowed input unless the code runs out of room, by Rattle's proof of #[total]"
+        entry = self.check(crate="cases/min_fixed", only="min", passes=min)
+        self.assertEqual((entry["verdict"], entry["existence"], c.detail_of(entry)),
+                         ("tight", by_rattle, "proved by omega; a result exists unless the code runs out of room, by Rattle's proof of #[total]"))
         with patch.object(c, "has_first_types", return_value=False):
             entry = self.check(crate="cases/min_fixed", only="min", passes=min)
-            self.assertEqual((entry["verdict"], entry["existence"][:42]), ("tight", "total and verified; a result confirmed at "))
+            self.assertEqual((entry["verdict"], entry["existence"]), ("tight", by_rattle))
             entry = self.check(crate="cases/no_memory", only="square")
             self.assertEqual((entry["verdict"], entry["reason"], entry.get("example")), ("unknown", "no_answer", None))
             self.assertIn("Rattle's proof of #[total] doesn't count here", entry["why"])
             self.assertEqual(self.check(crate="cases/no_memory", only="square", everywhere=True)["verdict"], "tight")
+            # A crate can say it for all of its functions, at the top.
+            for says, verdict in ((False, "unknown"), (True, "tight")):
+                with patch.object(c, "total_on_top", return_value=says):
+                    entry = self.check()
+                    self.assertEqual((entry["verdict"], entry.get("existence")), (verdict, by_rattle if says else None))
+
+    def test_nearby_saved_pair(self):
+        # The new pair passes AnTT, but only the saved pair has two bodies that build.
+        nearby = {"inputs": {"x": 0}, "r": 1, "s": 2}
+        saved = {"inputs": {"x": 0}, "r": 3, "s": 4}
+
+        def bodies(crate, target, root, f, pair, *args):
+            return {str(pair[k]): "accepted" if pair == saved else "refused" for k in ("r", "s")}
+
+        with patch.object(c, "nearby_pairs", return_value=({"sealed": (nearby, "pub couplet-nearby")}, [])), \
+                patch.object(c, "build_witness", bodies):
+            entry = self.check("cases/always_true", "sealed", attempt=dict(saved, kind="counterexample"))
+        self.assertEqual((entry["verdict"], entry["counterexample"]), ("loose", saved))
 
     def test_a_saved_attempt_needs_an_answer_too(self):
         attempt = {"body": "omega (hr, hs)", "unfolding": "Rattle.demo.specs.room", "imports": ["from Rattle.demo.specs use room"]}
@@ -2282,7 +2533,7 @@ class Answers(unittest.TestCase):
             asked.append(label)
             return {key: [refusal("Path ℕ res_r 987654321987654321")] for key, text in lemmas.texts.items()
                     if not ("(987654321987654321)" in text and text.endswith("record { lower = search (arith) })"))}, None
-        found, _, every, _ = c.settle_inputs({("f", 0): (f, {"x": 9}, True)}, {"f": ""}, {("f", 0): []},
+        found, _, every, *_ = c.settle_inputs({("f", 0): (f, {"x": 9}, True)}, {"f": ""}, {("f", 0): []},
                                              {"f": ("Unit", "Lift {0, 𝓁} (Path ℕ res_r (go in_x))", None)}, lambda: c.Lemmas("demo", [f]), run_all)
         self.assertEqual((found[("f", 0)]["result"], every, asked[-1]), (987654321987654321, {}, "answer-d"))
         text = c.value_lemma(f, {"x": 9}, 0, "A.b")   # wrong on purpose, so that AnTT prints the result
@@ -2378,7 +2629,7 @@ class Answers(unittest.TestCase):
                           ("the goal fails, at `res_r` = 7, `length in_s.now` = 200. It", None), (None, None)):
             def run_all(lemmas, label):
                 return {key: [told if "alone" in key[0] else "no"] for key in lemmas.texts if key[0] != "answer" and ("alone" not in key[0] or told)}, None
-            found, _, every, doubts = c.settle_inputs({("f", 0): (f, {"x": 0, "s": []}, True)}, {"f": ""}, {("f", 0): []}, {"f": ("Unit", long, None)},
+            found, _, every, doubts, _ = c.settle_inputs({("f", 0): (f, {"x": 0, "s": []}, True)}, {"f": ""}, {("f", 0): []}, {"f": ("Unit", long, None)},
                                                       lambda: c.Lemmas("demo", [f]), run_all)
             # AnTT's yes to such a part says nothing about a result, so it never counts as an answer for every input.
             self.assertEqual((every, c.out_of_reach(f, doubts["f"])), ({}, why))
@@ -2390,6 +2641,20 @@ class Answers(unittest.TestCase):
             with self.subTest(between=between):
                 f, = c.read_functions(head + between + tail)
                 self.assertEqual(f.total, total)
+
+    def test_a_crate_can_mark_all_its_functions(self):
+        for top, total in (("#![total]\n", True), ("//! Words.\n#![targets(\"x86_64-linux\")]\n#![ total ] mod a;\n", True), ("#![doc = \"]\"]\n#![total]\n", True),
+                           ("", False), ("#![total(derives)]\n", False), ("#![total(derives)]\n#![total]\n", False), ("#![never_panics]\n", False),
+                           ("#![cfg_attr(test, total)]\n", False), ("// #![total]\n", False), ("#![doc = \"\n#![total]\"]\n", False),
+                           ("macro_rules! m { () => { #![total] } }\n", False), ("#[total]\n", False)):
+            with self.subTest(top=top):
+                self.assertEqual(c.total_on_top(c.strip_comments(top)), total)
+        # A function can take that back, or say when it ends in a clause of its own.
+        for mark, clause, goes_by_it in (("", "", True), ("#[inline]\n", "requires { x ≡ 1 } ", True), ("#[partial]\n", "", False), ("#[\n    partial\n] /* it may stop */ #[inline]\n", "", False),
+                                         ("", "panics_only_if { x ≡ 1 } ", False), ("", "total_if { x ≡ 1 } ", False), ("#[partial] fn g() {}\n", "", True)):
+            with self.subTest(mark=mark, clause=clause):
+                f = c.read_functions(f"{mark}pub fn f(x: u8) -> u8 {clause}ensures {{ result ≡ x }} {{ x }}\n")[-1]
+                self.assertEqual((f.name, f.by_crate, f.total), ("f", goes_by_it, False))
 
     def test_results_to_try(self):
         f = c.Function("f", [("x", "u8"), ("s", "&[u8]"), ("y", "u8")], "u8", "", True, True, 0)
@@ -2516,7 +2781,8 @@ class References(unittest.TestCase):
                 self.assertIn(why, self.read(signature).skip)
 
     def test_a_model_behind_a_reference(self):
-        # What a reference points at can have a model too, in another file than the type. A contract sees that, not the fields.
+        # What a reference points at can have a model too, in another file than the type. A contract sees that, not the fields. Couplet
+        # can't write such a value down, so it takes the one that it's given.
         lib = ("mod seen; pub struct Small { n: u16 } pub struct Far { a: Small } pub struct Plain { n: u16 } "
                "pub fn small(x: &Small) -> u8 ensures { true } { 0 } pub fn change(x: &mut Small) ensures { true } { } "
                "pub fn far(x: &Far) -> u8 ensures { true } { 0 } pub fn plain(x: &Plain) -> u8 ensures { true } { 0 } "
@@ -2525,16 +2791,21 @@ class References(unittest.TestCase):
             (src := Path(folder) / "src").mkdir()
             (src / "lib.rt").write_text(lib)
             (src / "seen.rt").write_text("use crate::Small; impl core::marker::Model for Small { ghost Value = { Bool }; }")
-            read = {f.name for f in c.read_crate(Path(folder), src / "lib.rt") if not f.skip}
-        self.assertEqual(read, {"plain"})
+            read = {f.name: f for f in c.read_crate(Path(folder), src / "lib.rt")}
+            self.assertEqual({name: f.skip for name, f in read.items()}, dict.fromkeys(("small", "change", "far", "plain", "Small::get", "Small::set")))
+            self.assertEqual({name: c.not_plain(f) for name, f in read.items()},
+                             {"small": "Small", "change": "Small", "far": "Small", "plain": None, "Small::get": "Small", "Small::set": "Small"})
+            self.assertEqual([at["x"] for at in c.candidate_inputs(read["change"], 3)], ["in_x"])
+            self.assertEqual(c.candidate_inputs(read["far"], 3), [])   # one that holds it, not yet
+            self.assertEqual([at["x"] for at in c.candidate_inputs(read["plain"], 3)], [{"n": 0}, {"n": 1}, {"n": 65535}])
 
     def test_the_line_that_checks_a_signature(self):
-        for signature, line in (("f(x: &mut u8) -> bool", "let _f: fn(&mut u8) -> bool = f;"), ("f(x: u8) -> &'static [u8]", "let _f: fn(u8) -> &'static [u8] = f;"),
-                                ("f<'a>(x: &'a [u8]) -> &'a [u8]", "let _f: fn(&'a [u8]) -> &'a [u8] = f;"), ("f(x: &[u8]) -> &[u8]", "let _f: fn(&[u8]) -> &[u8] = f;"),
-                                ("f<'a>(x: u8) -> &'a [u8]", "let _f: fn(u8) -> &'a [u8] = f;")):
+        for signature, line in (("f(x: &mut u8) -> bool", "let _f: fn(&mut u8) -> bool = self::f;"), ("f(x: u8) -> &'static [u8]", "let _f: fn(u8) -> &'static [u8] = self::f;"),
+                                ("f<'a>(x: &'a [u8]) -> &'a [u8]", "let _f: fn(&'a [u8]) -> &'a [u8] = self::f;"), ("f(x: &[u8]) -> &[u8]", "let _f: fn(&[u8]) -> &[u8] = self::f;"),
+                                ("f<'a>(x: u8) -> &'a [u8]", "let _f: fn(u8) -> &'a [u8] = self::f;")):
             with self.subTest(signature=signature):
                 self.assertIn(line, c.signature_line(self.read(signature), 0))
-        self.assertIn("<'a>() -> u8 { return 0u8; let _f: fn(&'a P, &'a u8) -> &'a u8 = P::m; }", c.signature_line(self.read("m(&self, x: &u8) -> &u8", "P"), 0))
+        self.assertIn("<'a>() -> u8 { return 0u8; let _f: fn(&'a P, &'a u8) -> &'a u8 = self::P::m; }", c.signature_line(self.read("m(&self, x: &u8) -> &u8", "P"), 0))
 
     def test_the_contract_gets_both_values(self):
         f = self.read("f(x: &mut u8, y: &u8, z: u8) -> bool")
@@ -2569,6 +2840,11 @@ class References(unittest.TestCase):
         self.assertEqual(c.leave_behind("x", "u8", 1, 2), "*x = 2;")
         self.assertEqual(c.leave_behind("s", "[u8]", [1, 2, 3], [1, 5, 3]), "s[1] = 5;")
         self.assertEqual(c.leave_behind("p", "P", {"a": 1}, {"a": 2}), "*p = P { a: 2 };")
+        # What was there has to go somewhere, if it can't be dropped.
+        c.read_functions("pub struct Kept { pub a: u8 } #[derive(Clone, Copy)] pub struct Pair { pub a: u8 }")
+        self.assertEqual(c.leave_behind("k", "Kept", {"a": 1}, {"a": 2}), "match core::mem::replace(k, Kept { a: 2 }) { Kept { a: _ } => {  } }")
+        self.assertEqual(c.leave_behind("k", "[Kept]", [{"a": 1}, {"a": 1}], [{"a": 1}, {"a": 2}]), "match core::mem::replace(&mut k[1], Kept { a: 2 }) { Kept { a: _ } => {  } }")
+        self.assertEqual(c.leave_behind("k", "[Pair]", [{"a": 1}], [{"a": 2}]), "k[0] = Pair { a: 2 };")
 
     def test_a_reference_needs_a_proof_for_every_input(self):
         # A few inputs that have a result aren't enough here. And the hash has the `&` in it, because the contract's text may not show one.
@@ -2700,6 +2976,31 @@ class AnyFolder(unittest.TestCase):
             c.name_checker([{"checker": c.CHECKOUT}, {"checker": said}, {"checker": said}, {}])
         self.assertEqual(out.getvalue(), f"Checked with {said}.\n")
 
+    def test_what_only_the_tests_need(self):
+        # cargo-rattle proves the tests of every crate too, and it reads only `deps`. Skim proves none.
+        def copied():
+            shutil.rmtree(self.root / "copy", ignore_errors=True)
+            c.kit_copy(self.root / "a", self.root / "copy")
+            crates = json.loads((self.root / "copy/Rattle.json").read_text())["crates"]
+            self.assertTrue(all((self.root / "copy" / entry["path"] / "src/lib.rt").exists() for entry in crates.values()))
+            return {name: entry["deps"] for name, entry in crates.items()}
+
+        library = lambda name, more: {f"{name}/BUILD.bazel": self.LOAD + f'rattle_library(name = "{name}", {more})\n', f"{name}/src/lib.rt": self.ONE}
+        without = {"a": ["b"], "b": ["std"]}
+        self.write({"MODULE.bazel": "", **library("a", 'deps = ["//b"]'), **library("b", 'deps = ["//library/std"], test_deps = ["//hex", "//library/std"]'),
+                    **library("hex", 'deps = ["//library/alloc"]')})
+        self.assertEqual(copied(), {"a": ["b"], "b": ["std", "hex"], "hex": ["alloc"]})
+        self.assertEqual([crate[2] for crate in c.read_graph(self.root / "a")], list(without.values()))   # no contract can name one of its types
+        with patch.object(c, "SKIM", True):
+            self.assertEqual(copied(), without)
+        for more in ('test_deps = ["@vectors//x"]', 'test_deps = glob(["x"])', 'test_deps = ["//nowhere"]'):   # then cargo-rattle says what's missing
+            with self.subTest(more=more):
+                self.write(library("b", f'deps = ["//library/std"], {more}'))
+                self.assertEqual(copied(), without)
+        self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"a": {"path": "a", "deps": ["b"]}, "b": {"path": "b", "deps": ["std"], "test_deps": ["std", "hex"]},
+                                                                       "hex": {"path": "hex"}}})})
+        self.assertEqual(copied(), {"a": ["b"], "b": ["std", "hex"], "hex": []})
+
     def test_a_crate_in_a_rattle_json(self):
         self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"one": {"path": "one", "deps": ["two", "std"], "x86-64-features": ["avx2"]},
                                                                        "two": {"path": "libs/two", "deps": []}, "far": {"path": "far"}}}),
@@ -2722,12 +3023,29 @@ class AnyFolder(unittest.TestCase):
         self.assertFalse((self.root / "work").exists())
         self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"one": {"path": "one", "deps": ["two"]}, "two": {"path": "two"}}})})
         c.read_graph(self.root / "one")
-        for link in ("two/src/round", "two/proofs"):
+        for link in ("two/src/round", "two/proofs", "two/src/.#round"):   # the last one has a name like Emacs' locks, but it leads somewhere
             with self.subTest(link=link):
                 (self.root / link).symlink_to(self.root / "two")
                 with self.assertRaisesRegex(c.CoupletError, "is a symbolic link"):
                     c.read_graph(self.root / "one")
                 (self.root / link).unlink()
+
+    def test_an_open_editor_is_no_change(self):
+        # Emacs keeps a link to nowhere beside a file with changes to save, Vim a file of its own. An accepted contract stays accepted.
+        rule = 'load("@rattle//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "one")\n'
+        self.write({"one/src/lib.rt": self.ONE, "one/BUILD.bazel": rule})
+        crate = self.root / "one"
+        with patch.object(c, "WORK", self.root / "work"), patch.object(c, "ROOT", self.root):
+            for inside in (False, True):
+                with self.subTest(inside=inside), patch.object(c, "in_checkout", lambda path: inside):
+                    before = c.contract_files(c.make_copy(crate))
+                    (crate / "src/.#lib.rt").symlink_to("me@laptop.4711:1766700000")
+                    self.write({"one/src/.lib.rt.swp": "b0VIM"})
+                    self.assertIsNone(c.bad_link(crate))
+                    self.assertEqual(c.contract_files(c.make_copy(crate)), before)
+                    self.assertEqual(c.unread_public(crate, []), 1)
+                    for name in (".#lib.rt", ".lib.rt.swp"):
+                        (crate / "src" / name).unlink()
 
     def test_accept_finds_the_folder(self):
         # Two crates outside a checkout can have the same name. The entry goes to the ledger next to the right one.
@@ -2754,7 +3072,7 @@ class AnyFolder(unittest.TestCase):
         # checkout: a checkout can move, and what `accept` writes has to stay in it.
         crates = [str(self.root / side / "app") for side in ("x", "y")]
         self.write({f"{crate}/src/lib.rt": self.ONE for crate in crates})
-        args = argparse.Namespace(command="check", crates=crates, plain=True, private=False, no_witness=True, no_fail=False, json=True)
+        args = argparse.Namespace(command="check", crates=crates, plain=True, private=False, no_witness=True, no_fail=False, json=True, minutes=None)
         def check(crate_dir, **_):
             return {"crate": str(c.module_path(crate_dir)), "functions": []}
         for inside, folders in ((False, crates), (True, [None, None])):
@@ -2766,6 +3084,30 @@ class AnyFolder(unittest.TestCase):
                 c.run_check(args)
             self.assertEqual(len(list((work / "reports").iterdir())), 2)
             self.assertEqual([r.get("folder") for r in json.loads((work / "last.json").read_text())], folders)
+
+    def test_more_time_for_a_crate(self):
+        crates = [str(self.root / side / "app") for side in ("x", "y", "z")]
+        self.write({f"{crate}/src/lib.rt": self.ONE for crate in crates})
+        for minutes, limit, started in ((None, 600, 2), (45, 2700, 3)):   # with 45 minutes for each, the third one starts, too
+            clock, seen = [0.0], []
+
+            def check(crate_dir, **_):
+                clock[0] += 1000
+                seen.append((c.CRATE_LIMIT, c.out_of_time()))
+                return {"crate": str(c.module_path(crate_dir)), "functions": []}
+            args = argparse.Namespace(command="check", crates=crates, plain=True, private=False, no_witness=True, no_fail=False, json=True, minutes=minutes)
+            work = self.root / f"work{minutes}"
+            with patch.object(c, "WORK", work), patch.object(c, "REPORTS", work / "reports"), patch.object(c, "LAST_RUN", work / "last.json"), \
+                    patch.object(c, "ROOT", self.root), patch.object(c, "in_checkout", lambda _: False), patch.object(c, "find_crate", Path), \
+                    patch.object(c, "require_builder"), patch.object(c, "check_crate", check), patch.object(c, "checker_of", lambda _: "x"), \
+                    patch.object(c, "CRATE_LIMIT", 600), patch.object(c, "BATCH_LIMIT", 1500), patch.object(c.time, "time", lambda: clock[0]), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                c.run_check(args)
+            self.assertEqual(seen, [(limit, f"over the {limit // 60} minute limit for one crate")] * started)
+        for text in ("0", "-3", "1.5", "ten", "10000", ""):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                c.minutes(text)
+        self.assertEqual([c.minutes(text) for text in ("1", "30", "9999")], [1, 30, 9999])
 
     def test_a_copy_holds_only_what_is_read(self):
         self.write({"MODULE.bazel": "", "a/BUILD.bazel": self.LOAD + 'rattle_library(name = "a", deps = ["//b"])\n', "a/src/lib.rt": self.ONE, "a/src/main.rt": "fn main() {}\n",
@@ -2839,6 +3181,372 @@ class AnyFolder(unittest.TestCase):
         self.assertEqual(c.find_crate(str(self.root / "a")), self.root / "a")
         with patch.object(c, "cargo_rattle", lambda: None), self.assertRaisesRegex(c.CoupletError, "`cargo-rattle` isn't on your PATH"):
             c.find_crate(str(self.root / "a"))
+
+
+class NextDoor(unittest.TestCase):
+    """The structs and enums that a crate takes from the crates it needs."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        for change in (patch.object(c, "in_checkout", IN_CHECKOUT), patch.object(c, "cargo_rattle", lambda: "/opt/rattle/cargo-rattle")):
+            change.start()
+            self.addCleanup(change.stop)
+        self.write(self.HOUSE)
+
+    def write(self, files):
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+
+    HOUSE = {
+        "Rattle.json": json.dumps({"name": "p", "crates": {"shop": {"path": "shop", "deps": ["house", "far"]}, "house": {"path": "house", "deps": ["far"]},
+                                                           "far": {"path": "far"}, "stranger": {"path": "stranger"}}}),
+        "house/src/lib.rt": "pub mod shapes; mod inner; pub use inner::Deep; pub use inner::Hidden as Shown;\n"
+                            "#[derive(Clone, Copy)] pub struct Move { pub at: u8 } pub enum Side { Left, Right(u8) } pub struct Wrap(pub u8);\n"
+                            "pub struct Sealed { x: u8 } pub struct Half { pub x: u8, pub(crate) y: u8 } pub struct Half2(pub u8, u8); struct Own { pub x: u8 }\n"
+                            "pub struct Tag { pub id: u8 } pub struct Boxed { pub tag: Tag } pub struct Chest { pub boxed: Boxed }\n"
+                            "pub struct Twice { pub x: u8 } use far::Far; pub struct Holds { pub far: Far } pub struct Owns { pub own: Own } pub enum Dot { Dot, Line }\n"
+                            "pub fn g(m: Move) -> u8 ensures { result ≡ m.at } { m.at }\n",
+        "house/src/shapes.rt": "use crate::Move; pub struct Line { pub first: Move, #[doc(hidden)] pub long: u16 }",
+        "house/src/inner.rt": "pub struct Deep { pub x: u8 } pub struct Hidden { pub x: u8 } pub struct Lost { pub x: u8 }",
+        "far/src/lib.rt": "pub struct Far { pub x: u8 } pub struct Twice { pub x: u16 }",
+        "stranger/src/lib.rt": "pub struct Strange { pub x: u8 }"}
+
+    def test_which_types_can_be_taken(self):
+        self.write({"shop/src/lib.rt": ""})
+        found = c.types_next_door(self.root / "shop", {"Tag"})
+        self.assertEqual({name: known[1:4] for name, known in found.items()}, {
+            "Move": ("house", "Move", "::house::Move"), "Side": ("house", "Side", "::house::Side"), "Wrap": ("house", "Wrap", "::house::Wrap"),
+            "Line": ("house", "shapes-Line", "::house::shapes::Line"), "Deep": ("house", "inner-Deep", "::house::Deep"),
+            "Hidden": ("house", "inner-Hidden", "::house::Shown"), "Dot": ("house", "Dot-Type", "::house::Dot"), "Far": ("far", "Far", "::far::Far"),
+            "Sealed": ("house", "Sealed", "::house::Sealed"), "Half": ("house", "Half", "::house::Half"), "Half2": ("house", "Half2", "::house::Half2")})
+        # One private field is enough: no code here can write such a value down. A proof can still name its fields.
+        self.assertEqual({name: known[0][:2] for name, known in found.items() if known[0][0] == "hidden"},
+                         {"Sealed": ("hidden", "x"), "Half": ("hidden", "x y"), "Half2": ("hidden", "field-0 field-1")})
+        self.assertFalse([name for name, known in found.items() if known[4]])
+        # Without a Tag here, a Boxed holds nothing that could be mixed up.
+        self.assertLess({"Tag", "Boxed", "Chest"}, set(c.types_next_door(self.root / "shop", set())))
+
+    def test_one_name_in_two_crates(self):
+        """Then Couplet reads neither, whichever crate comes first, and also if it couldn't read one of them anyway."""
+        self.write({"shop/src/lib.rt": "", "a/src/lib.rt": "pub struct Move { pub bytes: [u8; 129] }", "b/src/lib.rt": "pub struct Move { pub v: u8 } pub struct Other { pub v: u8 }"})
+        for deps in (["a", "b"], ["b", "a"]):
+            with self.subTest(deps=deps):
+                self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"shop": {"path": "shop", "deps": deps}, "a": {"path": "a"}, "b": {"path": "b"}}})})
+                self.assertEqual(set(c.types_next_door(self.root / "shop", set())), {"Other"})
+
+    def test_a_few_inputs_say_too_little_about_one(self):
+        self.write({"shop/src/lib.rt": "use house::Move; pub struct Cart { pub n: u8 } pub fn a(x: Cart) -> Cart ensures { ⊤ } { x } pub fn b(x: Move) -> u8 ensures { ⊤ } { 0 }\n"
+                                       "pub fn d(x: u8) -> Move ensures { ⊤ } { loop {} }"})
+        self.assertEqual([(f.name, f.skip, c.has_first_types(f)) for f in c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")],
+                         [("a", None, True), ("b", None, False), ("d", None, False)])
+
+    def test_one_that_a_contract_may_not_see_all_of(self):
+        """A contract can name a private field, but not what's in a `Cell`, or more of a `Clock` than its model. So `any two results are the same` isn't
+        true of the real values."""
+        clock = "pub struct Clock { minutes: u16 } impl Model for Clock { ghost Value = { ℕ }; ghost Clock = { λ minutes. minutes / 60 }; }\n"
+        dim = {"Counter": "{ n: Cell<u8> }", "Watch": "{ clock: Clock }", "Case": "{ n: u8, watch: Watch }", "Pair": "(pub u8, Option<Watch>)", "Abroad": "{ far: far::Far }",
+               "Odd": "{ pub n: u8, x: f32 }"}
+        clear = {"Sealed": "{ x: u8 }", "Nested": "{ sealed: Sealed }", "Guarded": "{ n: u8, ghost low: { n < 9 } }", "Open": "{ pub clock: Clock }"}
+        ends = {True: ";", False: ""}
+        self.write({"house/src/lib.rt": clock + "".join(f"pub struct {name} {body}{ends[body[0] == '(']}\n" for name, body in (dim | clear).items()),
+                    "shop/src/lib.rt": "".join(f"pub fn {name.lower()}(x: house::{name}) -> house::{name} ensures {{ result ≡ x }} {{ x }}\n" for name in ("Clock", *dim, *clear))})
+        found = c.types_next_door(self.root / "shop", set())
+        self.assertEqual({name for name, known in found.items() if known[4]}, set(dim))
+        self.assertEqual({name for name, known in found.items() if known[1] == "house" and known[0][0] != "hidden"}, {"Open"})
+        functions = c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")
+        self.assertEqual((c.DIM, [f.name for f in functions if f.skip]), (set(dim), []))
+
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            if "\ncouplet-probe" in text:
+                return False, errors(text, "couplet-probe").replace("refused", "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)"), 0
+            no = tuple(f"pub couplet-{word}" for word in ("lone", "vacuous", "impossible"))   # AnTT says that any two results are the same
+            return (False, errors(text, no), 0) if any(line.startswith(no) for line in text.splitlines()) else (True, "", 0)
+
+        text = (self.root / "shop/src/lib.rt").read_text().replace("pub fn", "#[total] pub fn") + "#[total] pub fn count(x: &house::Counter) -> u8 ensures { result ≡ 0 } { 0 }"
+        (self.root / "shop/src/lib.rt").write_text(text)
+        with patch.object(c, "WORK", self.root / "work"), patch.object(c, "build", build):
+            entries = {e["function"]: e for e in c.check_crate(self.root / "shop", witness=False, log=lambda _: None)["functions"]}
+        self.assertEqual({name for name, e in entries.items() if e["verdict"] == "tight"}, {"clock", "count", "sealed", "nested", "guarded"})   # a counter that comes in does no harm
+        self.assertIn("it can't write down a Clock", entries["open"]["why"])
+        for name in dim:
+            self.assertEqual((entries[name.lower()]["reason"], entries[name.lower()]["why"]),
+                             ("unsupported", f"a contract may not see everything in {c.an(name)}, so it can't say which one comes back"))
+
+    # A type can hold others of its crate, and name what it holds in any way that works there.
+    INSIDES = {"house/src/lib.rt": "pub mod parts; mod inner; use parts::{Mark, Phase}; const LEN: usize = 4; pub use inner::Deep as Shown; type Pages = u16;\n"
+                                   "pub struct Shelf { pub books: Pages, mark: Option<Mark>, all: [Phase; LEN], who: Vec<String> } pub struct Tray(u8, Empty); pub struct Empty;\n"
+                                   "pub enum Task { Shelf, Other(u8) } pub struct Holder { x: inner::Lost } pub struct Depth { x: inner::Deep } pub struct Open { pub tray: Tray }\n"
+                                   "pub struct Doors(u8, pub(crate) i8, pub (u8, u8), #[doc(hidden)] pub u16, pub(in crate) u32);",
+               "house/src/parts.rt": "pub struct Mark { n: char } pub enum Phase { Idle, Held { at: u16, by: (i8, bool) } }",
+               "house/src/inner.rt": "pub struct Deep { x: isize } pub struct Lost { pub x: u8 }"}
+
+    def test_what_couplet_read_inside_them(self):
+        """No line of Rust here can look into a private field. So AnTT compares what Couplet read there with the real type."""
+        self.write({**self.INSIDES, "shop/src/lib.rt": "pub fn a(x: u8) -> house::Shelf ensures { ⊤ } { loop {} } pub fn b(x: house::Shelf) -> u8 ensures { ⊤ } { 0 }\n"
+                                                       "pub fn c() -> house::Holder ensures { ⊤ } { loop {} } pub fn d(x: &mut Option<house::Open>) ensures { ⊤ } { }\n"
+                                                       "pub fn e() -> (house::Depth, u8) ensures { ⊤ } { loop {} }"})
+        a, b, holder, d, e = c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")
+        self.assertEqual({name: read for (crate, name), read in c.SHOWN.items() if crate == "house"}, {
+            # The way AnTT writes each name, whether it's an enum, what's in each case, and which of those are the crate's own.
+            "Shelf": ("Shelf-Type", False, [["pub ::core::primitive::u16", "::core::option::Option<::house::parts::Mark>", "[::house::parts::Phase; 4]", "::alloc::vec::Vec<::std::string::String>"]], {"Mark", "Phase"}),
+            "Mark": ("parts-Mark", False, [["::core::primitive::char"]], set()), "Phase": ("parts-Phase", True, [[], ["::core::primitive::u16", "(::core::primitive::i8, ::core::primitive::bool)"]], set()),
+            "Tray": ("Tray", False, [["::core::primitive::u8", "::house::Empty"]], {"Empty"}), "Empty": ("Empty", False, [[]], set()), "Open": ("Open", False, [["pub ::house::Tray"]], {"Tray"}),
+            # Rattle lists the fields that are `pub` to everyone first, so those have to be so in Couplet's type, too.
+            "Doors": ("Doors", False, [["::core::primitive::u8", "::core::primitive::i8", "pub (::core::primitive::u8, ::core::primitive::u8)", "pub ::core::primitive::u16", "::core::primitive::u32"]], set()),
+            "Task": ("Task", True, [[], ["::core::primitive::u8"]], set()), "Deep": ("inner-Deep", False, [["::core::primitive::isize"]], set()), "Depth": ("Depth", False, [["::house::Shown"]], {"Deep"})})
+        self.assertEqual(c.DIM, {"Holder"})   # there's no way to a `Lost` from here, so nothing to compare it with
+        house = lambda *names: [("house", name) for name in names]
+        self.assertEqual([c.to_show(f) for f in (a, b, holder, d, e)], [house("Shelf", "Mark", "Phase"), [], [], house("Tray", "Empty"), house("Depth", "Deep")])   # only for what a function gives back
+        self.assertEqual([c.shows_line(n, key) for n, key in enumerate(house("Tray", "Empty", "Phase"))], [
+            "struct CoupletShows0(::core::primitive::u8, ::house::Empty);", "struct CoupletShows1;",
+            "enum CoupletShows2 { V0, V1(::core::primitive::u16, (::core::primitive::i8, ::core::primitive::bool)) }"])
+        self.assertEqual(c.shows_imports(7, ("house", "Mark"), "shop", "desk-"), [
+            "from Rattle.house.contracts use parts-Mark-variants as couplet-variants-7, parts-Mark-Value as couplet-value-7", "from Rattle.house.types use parts-Mark as couplet-type-7",
+            "from Rattle.shop.contracts use desk-CoupletShows7-variants as couplet-shown-7"])
+        self.assertEqual(c.shows_lemma(7, ("house", "Mark")), "pub couplet-plain-7 : couplet-value-7 ≡ couplet-type-7\ncouplet-plain-7 = refl\n"
+                         "pub couplet-shows-7 {𝓁} : couplet-variants-7 {𝓁} ≡ couplet-shown-7 {𝓁}\ncouplet-shows-7 = refl")
+        # A namesake among the cases gets `-Type`, but not in front of `-variants`. And with a text inside, AnTT asks for one more thing.
+        self.assertEqual(c.shows_imports(0, ("house", "Shelf"), "shop", ""), [
+            "from Rattle.house.contracts use Shelf-variants as couplet-variants-0, Shelf-Value as couplet-value-0", "from Rattle.house.types use Shelf-Type as couplet-type-0",
+            "from Rattle.shop.contracts use CoupletShows0-variants as couplet-shown-0", "from Rattle.std.contracts use string-String-read-Hidden as couplet-given-std-string-String-read-Hidden"])
+        self.assertIn("pub couplet-shows-0 {𝓁} : ⦃h0 : couplet-given-std-string-String-read-Hidden {𝓁}⦄ → couplet-variants-0 {𝓁} ≡ ", c.shows_lemma(0, ("house", "Shelf")))
+        # If AnTT doesn't confirm one, then nobody knows what's in the types that hold it either.
+        c.go_dim(house("Phase", "Empty"))
+        self.assertEqual((c.DIM, [c.to_show(f) for f in (a, d, e)]), ({"Holder", "Shelf", "Tray"}, [[], [], house("Depth", "Deep")]))
+
+    def confirms(self, *no, missing=None, wrong=None, wants=None, more="", **how):
+        """What a check says about two functions of a crate that gets a Tray from next door, and the lemmas of each build. AnTT refuses the lemmas that begin
+        like one of `no`, one import has nothing behind it if it holds `missing`, and Rust refuses the line that holds `wrong`. With `wants`, AnTT says that
+        about the name of the Tray until it gets something first. The crate can have `more` functions."""
+        self.write({**self.INSIDES, "shop/src/lib.rt": "#[total] pub fn back(x: house::Tray) -> house::Tray ensures { result ≡ x } { x }\n#[total] pub fn none(x: &house::Tray) -> u8 ensures { result ≡ 0 } { 0 }\n" + more})
+        builds, starts = [], tuple(f"pub couplet-{word}" for word in ("vacuous", "impossible", *no))
+
+        def build(copy, target, timeout):
+            text, rust = (copy / "proofs/Couplet.antt").read_text(), (copy / "src/lib.rt").read_text().split("\n")
+            builds.append((text, rust))
+            at = [f"Couplet.antt:{n}" for n, line in enumerate(text.split("\n"), 1) if missing and missing in line] or [f"src/lib.rt:{n}" for n, line in enumerate(rust, 1) if wrong and wrong in line]
+            if at:
+                return False, "".join(f"error: there is no such thing\n --> {place}:1\n" for place in at) + f"found {len(at)} errors", 0
+            if "\ncouplet-probe" in text:
+                says = errors(text, ("couplet-probe", *starts)).replace("refused", "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)")
+                if wants and "\npub couplet-named-2 {𝓁} : couplet-holds-2" in text:
+                    says = errors(text, "pub couplet-named-2 ").replace("refused", wants).replace("found 1 errors", "") + says
+                return False, says, 0
+            return (False, errors(text, starts), 0) if any(line.startswith(starts) for line in text.splitlines()) else (True, "", 0)
+
+        with tempfile.TemporaryDirectory() as work, patch.object(c, "WORK", Path(work) / "work"), patch.object(c, "build", build):
+            report = c.check_crate(self.root / "shop", **{"witness": False, "log": lambda _: None, **how})
+        return {e["function"]: (e["verdict"], e.get("why")) for e in report["functions"]}, builds
+
+    def test_antt_has_to_confirm_it(self):
+        for no in ((), ("shows-0",), ("shows-1",), ("plain-0",), ("plain-1",), ("plain-0", "unique", "confirm")):   # a proof about a type with a model fails, since it has no fields
+            with self.subTest(no=no):
+                says, builds = self.confirms(*no)
+                self.assertEqual(says["none"][0], "unknown" if "unique" in no else "tight")   # a Tray that only comes in does no harm
+                self.assertEqual(says["back"], ("unknown", "a contract may not see everything in a Tray, so it can't say which one comes back") if no else ("tight", None))
+                self.assertIn("struct CoupletShows0(::core::primitive::u8, ::house::Empty);", builds[0][1])
+                for text in (builds[1][0], *[builds[-1][0]] * (not no)):   # with the questions, and with the winning proofs
+                    self.assertIn("\nfrom Rattle.house.contracts use Tray-variants as couplet-variants-0, Tray-Value as couplet-value-0\n", text)
+                    self.assertIn("\npub couplet-plain-0 : couplet-value-0 ≡ couplet-type-0\ncouplet-plain-0 = refl\npub couplet-shows-0 {𝓁} : ", text)
+                self.assertFalse(any("couplet-probe" in text for text, _ in builds[1:]))
+
+    def test_which_type_a_name_stands_for(self):
+        """`house::Tray` can be another Tray than the one Couplet read, say one that a macro made. So AnTT compares their names. No two types have the same one."""
+        self.write({**self.INSIDES, "shop/src/lib.rt": "pub fn a(x: &house::Task, y: house::Shelf) -> Option<house::Open> ensures { ⊤ } { loop {} } pub fn b(x: &mut house::Task, y: u8) ensures { ⊤ } { }"})
+        a, b = c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")
+        named = lambda *names: [("named", ("house", name)) for name in names]
+        self.assertEqual(c.to_ask(a), [("shows", ("house", "Tray")), ("shows", ("house", "Empty")), *named("Task", "Open", "Tray", "Empty")])   # a Shelf only comes in, so any will do
+        self.assertEqual((c.to_ask(a, insides=False), c.to_ask(b)), (named("Task", "Open"), named("Task")))
+        ask, = named("Shelf")
+        self.assertEqual((c.ask_line(3, named("Deep")[0]), c.ask_line(4, ask), c.ask_line(5, ("shows", ("house", "Empty")))),
+                         ("struct CoupletHolds3(::house::Shown);", "struct CoupletHolds4(::house::Shelf);", "struct CoupletShows5;"))
+        lines = ["from Rattle.shop.contracts use desk-CoupletHolds4-variants as couplet-holds-4", "from Rattle.house.types use Shelf-name as couplet-name-4",
+                 "from RattleGenerated.Prelude use [] as couplet-nil, ◌∷◌ as couplet-cons"]
+        lemma = "couplet-holds-4 {𝓁} ≡ (λ a b c. couplet-cons (couplet-cons couplet-name-4 couplet-nil) couplet-nil)\ncouplet-named-4 = refl"
+        c.GIVEN.clear()
+        self.assertEqual((c.ask_imports(4, ask, "shop", "desk-"), c.ask_lemma(4, ask)), (lines, "pub couplet-named-4 {𝓁} : " + lemma))
+        c.GIVEN["house", "Shelf"] = [("std", "string-String-read-Hidden"), ("far", "Far-read-Hidden")]   # what AnTT wants to be given first
+        self.assertEqual(c.ask_imports(4, ask, "shop", "desk-"), [*lines, "from Rattle.std.contracts use string-String-read-Hidden as couplet-given-std-string-String-read-Hidden",
+                                                                  "from Rattle.far.contracts use Far-read-Hidden as couplet-given-far-Far-read-Hidden"])
+        self.assertEqual(c.ask_lemma(4, ask), "pub couplet-named-4 {𝓁} : ⦃h0 : couplet-given-std-string-String-read-Hidden {𝓁}⦄ → ⦃h1 : couplet-given-far-Far-read-Hidden {𝓁}⦄ → " + lemma)
+
+    def test_antt_has_to_confirm_the_name(self):
+        more = "#[total] pub fn task(x: house::Task) -> u8 ensures { result ≡ 0 } { 0 }\n"
+        says, builds = self.confirms(more=more)
+        self.assertEqual(says, {"back": ("tight", None), "none": ("tight", None), "task": ("tight", None)})
+        for text, rust in (builds[0], builds[1], builds[-1]):   # first of all, with the questions, and with the winning proofs
+            for n, name in ((0, "Task"), (3, "Tray"), (4, "Empty")):
+                self.assertIn(f"\npub couplet-named-{n} {{𝓁}} : couplet-holds-{n} {{𝓁}} ≡ ", text)
+                self.assertIn(f"struct CoupletHolds{n}(::house::{name});", rust)
+        hidden, other = "a contract may not see everything in a Tray, so it can't say which one comes back", "not checked: AnTT says ::house::Task isn't the Task Couplet read"
+        for no, back, task in (("named-3", hidden, None), ("named-4", hidden, None), ("named-0", None, other)):
+            with self.subTest(no=no):
+                says, builds = self.confirms(no, more=more)
+                self.assertEqual(says, {name: ("unknown", why) if why else ("tight", None) for name, why in (("back", back), ("none", None), ("task", task))})
+                self.assertEqual(["couplet-probe" in text for text, _ in builds[:3]], [True, True, False])
+        # A name that only a later round refuses counts just as much.
+        ask_lemma = c.ask_lemma
+        for name, other in (("Tray", "back"), ("Task", "task")):
+            asked = []   # the first two are for the probes
+            with patch.object(c, "ask_lemma", lambda n, ask: ask_lemma(n, ask).replace("pub couplet-named", "pub couplet-late" if asked.append(ask) or asked.count(ask) > 1 and ask[1][1] == name else "pub couplet-named")):
+                says, _ = self.confirms("late", more=more)
+            self.assertEqual({function for function, (verdict, _) in says.items() if verdict != "tight"}, {other})
+
+    def test_what_else_antt_wants(self):
+        """Before AnTT looks into some types, it has to be given something. It says what, and Couplet asks again."""
+        for wants in ("there's nothing here of type `string-String-read-Hidden`\n  add: from Rattle.std.contracts use string-String-read-Hidden",
+                      "there's nothing here of type `couplet-given-std-string-String-read-Hidden`"):   # by the name that it has in this file, once there's an import for it
+            with self.subTest(wants=wants):
+                says, builds = self.confirms(wants=wants)
+                self.assertEqual((says["back"], says["none"]), (("tight", None), ("tight", None)))
+                self.assertEqual(["couplet-probe" in text for text, _ in builds[:3]], [True, True, False])
+                for text, _ in (builds[1], builds[2], builds[-1]):
+                    self.assertIn("\nfrom Rattle.std.contracts use string-String-read-Hidden as couplet-given-std-string-String-read-Hidden\n", text)
+                    self.assertIn("\npub couplet-named-2 {𝓁} : ⦃h0 : couplet-given-std-string-String-read-Hidden {𝓁}⦄ → couplet-holds-2 {𝓁} ≡ ", text)
+        with patch.object(c, "GIVEN", {}):   # and if that isn't all, it doesn't ask for the same thing forever
+            lemmas = c.Lemmas("shop", [])
+            for name in ("Tray", "Task"):
+                lemmas.add(("named", ("house", name)), f"pub couplet-named-{name} : Unit\ncouplet-named-{name} = refl")
+            says = errors(lemmas.text, "pub couplet-named-Tray").replace("refused", wants)
+            self.assertEqual(c.wants_more(says, lemmas), {("house", "Tray"): ("std", "string-String-read-Hidden")})
+            c.GIVEN["house", "Tray"] = [("std", "string-String-read-Hidden")]
+            self.assertEqual(c.wants_more(says, lemmas), {})
+
+    def test_a_source_that_cannot_be_followed(self):
+        """For all that Couplet knows, something in there may end without a result. So Rattle's proof doesn't count then."""
+        more, no = "#[total] pub fn maybe(x: Option<u8>) -> Option<u8> ensures { result ≡ x } { x }\n", ("some", "every", "direct")   # AnTT has no proof for every input
+        self.assertEqual(self.confirms(*no, more=more)[0]["maybe"], ("tight", None))
+        self.write({"far/src/lib.rt": '#! "\npub struct Far; // "'})
+        verdict, why = self.confirms(*no, more=more)[0]["maybe"]
+        self.assertEqual(verdict, "unknown")
+        self.assertIn("Rattle's proof of #[total] doesn't count here: something in this crate, or in one it needs, may end without a result", why)
+
+    def test_what_rattle_does_not_have(self):
+        """An import with nothing behind it, or a line that Rust refuses, also says that Couplet read a type wrong. Then the check goes on without it."""
+        for how in ({"missing": "Tray-Value as"}, {"missing": "use Empty as"}, {"missing": "CoupletShows0-variants"}, {"wrong": "struct CoupletShows0"}, {"wrong": "struct CoupletShows1"},
+                    {"missing": "Tray-name as"}, {"missing": "CoupletHolds3-variants"}, {"wrong": "struct CoupletHolds2"}):
+            with self.subTest(**how):
+                says, builds = self.confirms(**how)
+                self.assertEqual((says["none"][0], says["back"]), ("tight", ("unknown", "a contract may not see everything in a Tray, so it can't say which one comes back")))
+                self.assertEqual(["couplet-probe" in text for text, _ in builds[:3]], [True, True, False])
+                self.assertFalse(any("CoupletShows" in text or "CoupletShows" in "".join(rust) for text, rust in builds[1:]))
+
+    def test_whose_fields_count(self):
+        """Couplet compares two results field by field, so AnTT has to confirm the list of those. What only comes in is a name."""
+        self.write({**self.INSIDES, "shop/src/lib.rt": "pub struct Cart { pub n: u8 } pub fn a(x: house::Tray, y: Cart) -> u8 ensures { ⊤ } { 0 } pub fn b() -> house::Tray ensures { ⊤ } { loop {} }"})
+        a, b = c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")
+        self.assertEqual((c.used_structs([a]), c.used_structs([b]), c.used_structs([a, b])), (["Cart"], ["Tray"], ["Cart", "Tray"]))
+        c.go_dim([("house", "Tray")])
+        self.assertEqual(c.used_structs([a, b]), ["Cart"])
+        says, builds = self.confirms("fields")   # AnTT refuses the list of a Tray
+        self.assertEqual((says["none"][0], says["back"][0]), ("tight", "unknown"))
+        self.assertIn("field list for Tray wasn't confirmed", says["back"][1])
+
+    def test_who_does_not_ask(self):
+        """A guess proves nothing, and the other commands have no ONE-LINER to give."""
+        self.assertFalse(any("CoupletShows" in "".join(rust) for _, rust in self.confirms(among=["none"])[1]))
+        with patch.object(c, "SKIM", SimpleNamespace(note=None)):
+            self.assertFalse(any("CoupletShows" in "".join(rust) for _, rust in self.confirms()[1]))
+
+    def test_who_asks_from_next_door(self):
+        """Hunt and Skim ask from a crate of their own, and that one only sees what's public. So in the copy, what these questions need is public. Hunt goes on
+        with the copy, and there each function has to be where Couplet read it."""
+        more = "#[total] pub fn task(x: house::Task) -> u8 ensures { result ≡ 0 } { 0 }\npub struct Own { pub n: u8 } impl Own { pub fn get(self) -> u8 ensures { result ≡ self.n } { self.n } }\n"
+        for how, refused in (({}, {"task": "unknown", "Own::get": "tight"}), ({"among": True}, {"task": "unknown"})):
+            with self.subTest(**how), patch.object(c, "SKIM", SimpleNamespace(note=None)), patch.object(c, "write_type_checks", wraps=c.write_type_checks) as wrote:
+                says, builds = self.confirms("named", more=more, **how)
+                self.assertEqual({name: says[name][0] for name in refused}, refused)
+                self.assertEqual(says["task"][1], "not checked: AnTT says ::house::Task isn't the Task Couplet read")
+                text, rust = builds[0][0], "\n".join(builds[0][1])
+                self.assertRegex(rust, r"\npub struct CoupletHolds\d+\(::house::Task\);")
+                self.assertRegex(rust, r" pub fn couplet_block_(\d+)\(\) \{\} \}")
+                self.assertRegex(text, r"\nfrom Rattle\.shop\.contracts use impl-Own-couplet_block_\d+-ensures\n")
+                self.assertEqual(len(wrote.call_args.args), 3 if how else 4)   # the last time without the questions
+
+    def test_a_crate_that_cannot_be_read(self):
+        self.write({"shop/src/lib.rt": ""})
+        for broken in ("pub struct Far {", "pub struct Far { pub x: u8, } pub struct Far { pub x: u16 }"):
+            with self.subTest(broken=broken):
+                self.write({"far/src/lib.rt": broken})
+                found = c.types_next_door(self.root / "shop", set())
+                self.assertEqual(("Move" in found, "Far" in found), (True, False))
+        self.write({"far/src/main.rt": "pub struct Far { pub x: u8 } fn main() {}"})
+        (self.root / "far/src/lib.rt").unlink()
+        self.assertNotIn("Far", c.types_next_door(self.root / "shop", set()))   # a program has no types for others
+        self.write({"Rattle.json": "{"})
+        self.assertEqual(c.types_next_door(self.root / "shop", set()), {})
+
+    def test_a_crate_that_uses_them(self):
+        self.write({"shop/src/lib.rt": "pub mod desk; use house::{Move, Side}; use house::shapes::Line; pub struct Tag { pub id: u16 } pub struct Cart { pub first: Move }\n"
+                                       "pub fn a(m: Move, s: &house::Side) -> house::shapes::Line ensures { ⊤ } { loop {} }\n"
+                                       "pub fn b(c: Cart, t: Tag, ms: &[Move]) -> house::Deep ensures { ⊤ } { loop {} }\n"
+                                       "pub fn c(b: house::Boxed) -> u8 ensures { ⊤ } { 0 }\n"
+                                       "pub fn d(s: house::Sealed) -> u8 ensures { ⊤ } { 0 }\n",
+                    "shop/src/desk.rt": "use house::Move; pub fn e(m: &mut Move) ensures { ⊤ } { }"})
+        functions = {f.name: f for f in c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")}
+        self.assertEqual({name: f.skip for name, f in functions.items()}, {
+            "a": None, "b": None, "desk::e": None, "c": "parameter b: house::Boxed is unsupported", "d": None})
+        self.assertEqual([c.not_plain(functions[name]) for name in "abd"], [None, None, "Sealed"])
+        self.assertEqual([(functions[name].params, functions[name].ret) for name in ("a", "b", "desk::e")], [
+            ([("m", "Move"), ("s", "Side")], "Line"), ([("c", "Cart"), ("t", "Tag"), ("ms", "&[Move]")], "Deep"), ([("m", "Move")], "Move")])
+        # In AnTT each type comes from its own crate, and a body Couplet writes names it in full, in any file.
+        self.assertEqual(c.own_imports("shop", {"Move", "Line", "Deep", "Side", "Cart", "Tag", "u8", "&[Move]"}),
+                         ["from Rattle.house.types use Move, Side, inner-Deep, shapes-Line", "from Rattle.shop.types use Cart, Tag"])
+        self.assertEqual(c.own_imports("shop", {"Move", "Cart"}, near=False, name=lambda name: f"{name} as old-{name}"), ["from Rattle.shop.types use Cart as old-Cart"])
+        body = "return Cart { first: Move { at: 1 } }; Side::Left; Line { long: 2 }"
+        for file, cart in (("lib.rt", "Cart"), ("desk.rt", "crate::Cart")):
+            self.assertEqual(c.seen_from(Path(file), body), f"return {cart} {{ first: ::house::Move {{ at: 1 }} }}; ::house::Side::Left; ::house::shapes::Line {{ long: 2 }}")
+        lemmas = c.Lemmas("shop", [functions["b"]])
+        self.assertIn("\nfrom Rattle.house.types use Move, inner-Deep\nfrom Rattle.shop.types use Cart, Tag\n", lemmas.text)
+
+    def test_in_a_checkout(self):
+        self.write({"bazel/rules.bzl": "", "library/alloc/BUILD.bazel": build_file("rattle_library", "alloc"), "library/alloc/src/lib.rt": "pub struct Heap { pub x: u8 }",
+                    "house/BUILD.bazel": build_file("rattle_library", "house"), "stranger/BUILD.bazel": build_file("rattle_library", "stranger"),
+                    "shop/src/lib.rt": "",
+                    "shop/BUILD.bazel": build_file("rattle_library", "shop").replace('"shop"', '"shop", deps = ["//house", "//library/alloc", "@rattle//stranger:stranger"]')})
+        with patch.object(c, "ROOT", self.root):
+            self.assertEqual([(name, str(folder.relative_to(self.root))) for name, folder in c.next_door(self.root / "shop")], [("house", "house"), ("stranger", "stranger")])
+            found = set(c.types_next_door(self.root / "shop", set()))
+            self.assertLess({"Move", "Strange", "Twice"}, found)   # `far` isn't a need of this crate, so nothing else here is a Twice
+            self.assertFalse({"Owns", "Heap", "Far"} & found)
+            (self.root / "shop/BUILD.bazel").unlink()
+            self.assertEqual(c.next_door(self.root / "shop"), [])
+
+    def test_the_ways_in(self):
+        def ways(**files):
+            return {name: way for (_, name), way in c.ways_in([(f"{module or 'lib'}.rt", module.replace("__", "::"), text) for module, text in files.items()]).items()}
+        kind = "pub struct T { pub x: u8 } pub enum E { A } struct Own;"
+        for lib, found in (("pub mod m;", {"T": "m::T", "E": "m::E"}), ("mod m;", {}), ("pub(crate) mod m;", {}), ("mod m; pub use m::T;", {"T": "T"}),
+                           ("mod m; pub use self::m::*;", {"T": "T", "E": "E"}), ("mod m; pub use crate::m::{E as F, T};", {"T": "T", "E": "F"}),
+                           ("mod m; pub(crate) use m::T; use m::E;", {}), ("mod m; /* pub use m::T; */", {})):
+            with self.subTest(lib=lib):
+                self.assertEqual(ways(**{"": lib, "m": kind}), found)
+        self.assertEqual(ways(**{"": "pub mod a;", "a": "pub mod b; mod c; pub use c::T;", "a__b": "pub struct B; pub use super::c::E as Out;", "a__c": kind}), {"B": "a::b::B", "T": "a::T", "E": "a::b::Out"})
+        # A star only brings the names that the module doesn't have, whoever can see those.
+        for has in ("pub use m::E as T;", "use m::E as T;", "pub struct T;", "enum T { A }", "type T = u8;", "mod T;", "trait T {}"):
+            for lib in (f"mod m; pub use m::*; {has}", f"mod m; {has} pub use m::*;"):
+                with self.subTest(lib=lib):
+                    found = c.ways_in([("lib.rt", "", lib), ("m.rt", "m", kind)])
+                    self.assertEqual((found.get(("m", "T")), found["m", "E"]), (None, "E"))
+
+    def test_a_name_that_goes_before_a_star(self):
+        """Then `house::Lamp` isn't the Lamp that the star would bring."""
+        inner = "pub struct Lamp { pub n: u8 } pub struct Dimmed { pub n: u8 }"
+        self.write({"house/src/lib.rt": "mod inner; pub use inner::*; pub use inner::Dimmed as Lamp;", "house/src/inner.rt": inner, "shop/src/lib.rt": "pub fn f(x: house::Lamp) -> u8 ensures { ⊤ } { 0 }"})
+        self.assertNotIn(("Lamp", "::house::Lamp"), [(name, known[3]) for name, known in c.types_next_door(self.root / "shop", set()).items()])
+        f, = c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")
+        self.assertIsNotNone(f.skip)
+        # In one crate too. There, each file with a function gets a line about its signature, and Rattle sees that those are two types.
+        self.write({"shop/src/lib.rt": "mod inner; pub use inner::*; pub use inner::Dimmed as Lamp; pub fn f() -> Lamp ensures { ⊤ } { loop {} }", "shop/src/inner.rt": inner})
+        f, = c.read_crate(self.root / "shop", self.root / "shop/src/lib.rt")
+        info = c.write_type_checks(self.root / "shop", [f], {})
+        self.assertEqual((f.ret, {rel.name: data["types"] for rel, data in info.items()}), ("Lamp", {"lib.rt": [], "inner.rt": ["u8", "Lamp"]}))
+        self.assertIn("\nfn couplet_is_fn_0() -> u8 { return 0u8; let _f: fn() -> crate::inner::Lamp = self::f; }\n", (self.root / "shop/src/lib.rt").read_text())
+        self.assertRegex((self.root / "shop/src/inner.rt").read_text(), r"\nfn couplet_is_Lamp_\d\(v: crate::inner::Lamp\) -> Lamp { let Lamp { n: p0 } = v; ")
 
 
 class ActionScript(unittest.TestCase):
@@ -3018,6 +3726,9 @@ class Cards(unittest.TestCase):
                 c.wanted_values(f, {"at": given})
         both = self.read("g(x: &mut u8) -> bool")
         self.assertEqual(c.wanted_values(both, {"result": ["x=4", "result=true"]}), {"result": {"0": 4, "1": "true"}})
+        for given in ("[0; 2305843009213693952]", "[0; 97]"):   # a report can show such a list, but nobody can ask about it
+            with self.subTest(given=given), self.assertRaisesRegex(c.CoupletError, r"Write it as the card does, with no list longer than 96\.$"):
+                c.wanted_values(self.read("h(x: &[u8]) -> u8"), {"at": [f"x={given}"]})
 
     def test_easy_inputs_come_first(self):
         rows = c.inputs_to_read(self.read("bigger(x: u8, y: u8) -> u8"), [], "", [])
@@ -3100,6 +3811,7 @@ class Cards(unittest.TestCase):
         every = "a result exists for every allowed input"
         for existence, said in ((every, "at every input, exactly one result passes"), ("total and verified; " + every, "at every input, exactly one result passes"),
                                 (every + c.SHORT_LISTS, "at every input, at most one result passes, and exactly one with lists of up to a million items"),
+                                ("total and verified; " + every + c.BY_RATTLE, "at every input, at most one result passes, and exactly one unless the code runs out of room"),
                                 ("a result confirmed at every allowed input tried, other inputs weren't checked", "at every input, at most one result passes")):
             entry["existence"] = existence
             self.assertIn(f"  ONE-LINER  {said}\n", shown())
@@ -3175,8 +3887,9 @@ class Editions(unittest.TestCase):
             (self.root / name / path).write_text(text)
         return self.root / name
 
-    def compare(self, old, new, antt=None, **files):
-        """compare_crates, with a small AnTT. `antt` says which lemmas it accepts, by (function, question or example), or with a function."""
+    def compare(self, old, new, antt=None, before={}, **files):
+        """compare_crates, with a small AnTT. `antt` says which lemmas it accepts, by (function, question or example), or with a function.
+        `before` holds more files of the old version, and `files` of the new one."""
         self.asked = []
 
         def look(crate_dir, log, among):
@@ -3196,7 +3909,7 @@ class Editions(unittest.TestCase):
             return lambda lemmas, label: (says("final", label), "", [], []), collect_errors
 
         with patch.object(c, "check_crate", look), patch.object(c, "asker", asker):
-            report = c.compare_crates(self.crate("one", old), self.crate("two", new, **files), log=lambda _: None)
+            report = c.compare_crates(self.crate("one", old, **before), self.crate("two", new, **files), log=lambda _: None)
         self.report = report
         return {e["function"]: e for e in report["functions"]}
 
@@ -3288,7 +4001,18 @@ class Editions(unittest.TestCase):
             self.crate("one", lib(old), **{f"src/{old}.rt": apart[f"src/{old}.rt"]})
             entry = self.compare(lib(old), lib(new) + "// More.", self.YES, **{f"src/{new}.rt": apart[f"src/{new}.rt"]})["f"]
             self.assertEqual(entry["change"], change)
-            self.assertIn("moved to another module" if change == "unknown" else "same", str(entry))
+            self.assertIn("comes from another module" if change == "unknown" else "same", str(entry))
+        # And the same with a type from another crate, or with one that was in this crate before.
+        own = "#[derive(Clone, Copy)] pub struct P { pub n: u8 }\n"
+        below = lambda name: {"Rattle.json": json.dumps({"crates": {"d": {"path": ".", "deps": [name]}, name: {"path": name}}}), f"{name}/src/lib.rt": own}
+        for old, new, change in (("a", "b", "unknown"), ("a", "a", "same"), ("a", "", "unknown"), ("", "a", "unknown")):
+            with self.subTest(old=old, new=new):
+                shutil.rmtree(self.root / "one", ignore_errors=True)
+                shutil.rmtree(self.root / "two", ignore_errors=True)
+                was, now = ((f"use {name}::P;\n" if name else own) + self.F.replace("x: u8", "x: P") for name in (old, new))
+                entry = self.compare(was, now + "// More.", self.YES, before=below(old) if old else {}, **(below(new) if new else {}))["f"]
+                self.assertEqual(entry["change"], change)
+                self.assertIn("another module or crate" if change == "unknown" else "same", str(entry))
         # Only the parameter's name is another one, and its callers don't use that.
         self.assertEqual(self.compare(self.F, self.F.replace("x", "n"), self.YES)["f"]["change"], "same")
         # In the lemmas, `old-` and `new-` stand in front of each type of the crate. A parameter's name can end like that too.
@@ -3804,6 +4528,12 @@ class SignedAndText(unittest.TestCase):
     def test_strengthen_only_tries_a_real_char(self):
         f = self.read("f(x: u32) -> char")
         tried = [c.proposal_lemmas("f", f, "x ≤ result", {"inputs": {"x": x}, "r": 1, "s": 0}, "Unit", "Lift")[1] for x in (55300, 97)]
+        # A list that's too long to write down isn't written down here either.
+        g, = c.read_functions("pub fn g(x: &[u8]) -> u8 ensures { ⊤ } { 0 }")
+        for x, inside, tactic in (([0], True, "grind"), (c.Long(0, 1001), False, "grind (length-replicate)")):
+            trial, values = c.proposal_lemmas("g", g, "result ≡ 0", {"inputs": {"x": x}, "r": 1, "s": 0}, "Unit", "?")
+            live = trial.texts["live", "g", 0]
+            self.assertEqual(("unfolding replicate" in live, live.endswith(f" = ({tactic}, {tactic})"), "length-replicate" in trial.text.split("abbrev")[0]), (inside, True, not inside))
         self.assertEqual(tried, [[1, 0], [1, 0, 97]])
 
     def test_not_every_list_of_bytes_is_a_text(self):
@@ -3861,9 +4591,10 @@ class SignedAndText(unittest.TestCase):
     def test_what_couplet_writes_into_the_crate(self):
         self.assertEqual(c.type_check_line("i32"), "fn couplet_is_i32() -> i32 { 0i32 }")
         self.assertEqual(c.type_check_line("&str"), 'fn couplet_is_str() -> &\'static str { "" }')
-        self.assertEqual(c.type_check_line("String"), "fn couplet_is_String(v: String) -> std::string::String { v }")
-        both = "core::result::Result<&'static str, &'static str>"   # Rust doesn't take two `&` without a name here
-        self.assertEqual(c.type_check_line("Result<&str, &str>", 3), f"fn couplet_is_Result__str___str__3(v: {both.removeprefix('core::result::')}) -> {both} {{ v }}")
+        # The leading `::` leads past a module of the crate that is called `std` or `core`, too.
+        self.assertEqual(c.type_check_line("String"), "fn couplet_is_String(v: String) -> ::std::string::String { v }")
+        both = "::core::result::Result<&'a str, &'a str>"   # Rust doesn't take two `&` without a name here
+        self.assertEqual(c.type_check_line("Result<&str, &str>", 3), f"fn couplet_is_Result__str___str__3<'a>(v: {both.removeprefix('::core::result::')}) -> {both} {{ v }}")
         self.assertIn("use pos, negsuc", c.Lemmas("crate", [self.read("f(x: Option<i8>) -> u8")]).text)
         self.assertNotIn("negsuc", c.Lemmas("crate", [self.read("f(x: Option<u8>) -> u8")]).text)
         self.read("f(x: &mut [i16])")
@@ -3899,6 +4630,17 @@ class NoRoom(unittest.TestCase):
             with self.subTest(signature=signature):
                 self.assertEqual(c.may_grow(self.read(signature)), grows)
         self.assertEqual([c.bytes_of(ty)[0] for ty in ("[u8; 0]", "()", "One", "Dir", "Option<()>", "[Dir; 3]")], [0, 0, 0, 1, 1, 3])
+
+    def test_a_mark_is_no_proof_there(self):
+        # Nothing fits behind the longest list of those. A body can still push to it: it runs out of memory, and Rattle takes that for `#[total]`.
+        for signature, found in (("f(v: Vec<()>) -> u8", "Vec<()>"), ("f(v: u8) -> Option<Vec<One>>", "Vec<One>"), ("f(v: &[[u8; 0]]) -> u8", "&[[u8; 0]]"), ("f(v: Vec<Dir>) -> Vec<u8>", None),
+                                 ("f(v: [(); 3]) -> u8", None)):
+            with self.subTest(signature=signature):
+                self.assertEqual(c.roomless(self.read(signature)), found)
+        more = "#[total] pub fn {0}(v: Vec<{1}>) -> Vec<{1}> ensures {{ result ≡ v ++ v }} {{ loop {{}} }}\n"
+        entries, _ = Hidden.checked(self, more.format("empty", "()") + more.format("full", "u8"), "vacuous", "impossible", "some", "every", "direct")
+        self.assertEqual((entries["full"]["verdict"], entries["empty"]["verdict"], entries["empty"]["reason"]), ("tight", "unknown", "no_answer"))
+        self.assertIn("Rattle's proof of #[total] doesn't count here: the items of a Vec<()> take no room, so it can be as long as Rust allows", entries["empty"]["why"])
 
     def test_an_empty_array_has_one_value(self):
         # Two equal results are no pair. Couplet once took them for one, and stopped with a Python error.
@@ -4002,3 +4744,941 @@ class WorkFolder(unittest.TestCase):
                 # The first run is over, so its folder is free again.
                 with patch.object(c, "build", lambda *_: (False, "crash", 0)):
                     self.assertEqual(c.check_crate(crates[1], log=lambda _: None)["functions"][0]["reason"], "build")
+
+
+class ShortNames(unittest.TestCase):
+    """`[u8; KEY_LEN]` and `type Key = [u8; KEY_LEN];`. Couplet writes such a name out before it reads a type."""
+
+    FILES = {"lib.rt": "pub mod deep; use deep::Key as K; use deep::*;\n"
+                       "pub const LEN: usize = 32; const TWICE: usize = 2 * LEN; const SMALL: u8 = 4; const ROUND: usize = ROUND; const OPEN: usize = count();\n"
+                       "const TWO: usize = 1; const TWO: usize = 2; const HALF: usize = PAIR + PAIR; const PAIR: usize = HALF + HALF; const BLOCK: usize = { let _ = 0; 4 };\n"
+                       "type Row = [u8; LEN]; type Rows = [Row; 2]; type Pair<T> = (T, T); type Loop = Loop; type Word = u16; type Maybe = Option<Row>;\n"
+                       "pub struct Box1 { pub row: Row, size: Word } pub enum Shape { Dot, Row(Row), Both { a: Word, b: deep::Key } } mod in_line { pub const DEEP: usize = 9; }\n",
+             "deep.rt": "pub const DEEP: usize = 3; pub const UP: usize = super::LEN + 1; pub type Key = [u8; DEEP]; pub type Far = crate::Word;"}
+
+    def read(self, ty):
+        with tempfile.TemporaryDirectory() as folder:
+            (src := Path(folder) / "src").mkdir()
+            for name, text in self.FILES.items():
+                (src / name).parent.mkdir(exist_ok=True)
+                (src / name).write_text(text)
+            (src / "lib.rt").write_text(self.FILES["lib.rt"] + f"pub fn f(x: {ty}) -> u8 ensures {{ ⊤ }} {{ 0 }}")
+            f, = c.read_crate(Path(folder), src / "lib.rt")
+        return f
+
+    def test_a_length_with_a_name(self):
+        for said, n in (("LEN", 32), ("{ LEN }", 32), ("LEN + 1", 33), ("(LEN + 1) * 2", 66), ("1 << 3", 8), ("0x10", 16), ("1_0", 10), ("8usize", 8), ("crate::LEN", 32),
+                        ("self::LEN", 32), ("deep::DEEP", 3), ("deep::UP", 33), ("DEEP", 3), ("LEN / 5 % 4", 2), ("TWICE", 64), ("LEN - 32", 0)):
+            with self.subTest(said=said):
+                f = self.read(f"[u8; {said}]")
+                self.assertEqual((f.skip, f.params), (None, [("x", f"[u8; {n}]")]))
+
+    def test_a_length_that_couplet_cannot_follow(self):
+        # Rust refuses the ones that come out below 0 or don't fit. The others could mean something else than Couplet thinks.
+        for said in ("MISSING", "LEN - 33", "LEN / 0", "1 << 64", "HALF", "SMALL", "ROUND", "OPEN", "count()", "LEN as usize", "-LEN", "LEN +", "in_line::DEEP", "super::LEN", "1.5", "'a'", "LEN; LEN", "BLOCK", "_", "_1"):
+            with self.subTest(said=said):
+                self.assertIn("is unsupported", self.read(f"[u8; {said}]").skip)
+
+    def test_a_type_with_a_name(self):
+        row = "[u8; 32]"
+        for said, ty in (("Row", row), ("Rows", f"[{row}; 2]"), ("Option<Row>", f"Option<{row}>"), ("Maybe", f"Option<{row}>"), ("&[Row]", f"&[{row}]"), ("Vec<Word>", "Vec<u16>"),
+                         ("(Word, deep::Far)", "(u16, u16)"), ("K", "[u8; 3]"), ("deep::Key", "[u8; 3]"), ("Box1", "Box1"), ("Shape", "Shape")):
+            with self.subTest(said=said):
+                f = self.read(said)
+                self.assertEqual((f.skip, f.params), (None, [("x", ty)]))
+        self.assertEqual(self.read("&Row").params, [("x", row)])
+        self.assertEqual((c.STRUCTS["Box1"], c.ENUMS["Shape"]), ([("row", row), ("size", "u16")], [("Dot", []), ("Row", [("field-0", row)]), ("Both", [("a", "u16"), ("b", "[u8; 3]")])]))
+        for said in ("Pair<u8>", "Loop", "deep::Row", "Missing"):
+            with self.subTest(said=said):
+                self.assertIn("is unsupported", self.read(said).skip)
+
+    def test_names_that_grow(self):
+        names = "".join(f"type T{n} = (T{n + 1}, T{n + 1}, T{n + 1}); const N{n}: usize = N{n + 1} + N{n + 1} + N{n + 1};" for n in range(40)) + "type T40 = u8; const N40: usize = 0;"
+        with patch.dict(self.FILES, {"lib.rt": "pub mod deep; " + names}):
+            started = time.monotonic()
+            self.assertIn("is unsupported", self.read("T0").skip)
+            self.assertIn("is unsupported", self.read("[u8; N0]").skip)
+            self.assertEqual(self.read("([u8; N25], T38)").params, [("x", "([u8; 0], ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8)))")])
+            self.assertLess(time.monotonic() - started, 5)
+
+    def test_many_stars(self):
+        """With twelve modules that all bring in each other's names, there are more ways from one to the next than anyone can try."""
+        places, find = [f"m{n}" for n in range(12)], c.Names.find
+
+        def counted(*args, **how):
+            self.assertLess(next(calls), 5000)
+            return find(*args, **how)
+
+        for front in ("crate::", ""):   # without it, `m3` is a name that another star brings
+            stars = "use super::*; " + "".join(f"use {front}{place}::*; " for place in places)
+            files = {"lib.rt": "".join(f"pub mod {place}; " for place in places) + stars.replace("use super::*; ", ""), **{f"{place}.rt": stars for place in places}}
+            files["m7.rt"] += "pub const SEVEN: usize = 7; pub type Row = [u8; SEVEN];"
+            for said in ("Row", "Missing", "missing::Row", "[u8; NONE]", "m2::m3::m4::Missing"):
+                calls = itertools.count()
+                with self.subTest(front=front, said=said), patch.dict(self.FILES, files, clear=True), patch.object(c.Names, "find", counted):
+                    f = self.read(said)
+                    self.assertEqual(f.params, [("x", "[u8; 7]")]) if said == "Row" else self.assertIn("is unsupported", f.skip)
+        # A module of this crate goes before what a star brings, and what isn't in it isn't anywhere.
+        with patch.dict(self.FILES, {"lib.rt": "pub mod deep; mod up; use up::*; ", "up.rt": "pub mod deep; pub mod side; ", "up/deep.rt": "pub type Low = u8;", "up/side.rt": "pub type Side = u8;"}):
+            self.assertEqual(self.read("deep::Key").params, [("x", "[u8; 3]")])
+            self.assertIn("is unsupported", self.read("deep::Low").skip)
+            self.assertEqual(self.read("side::Side").params, [("x", "u8")])
+
+    def test_a_type_in_a_shut_module(self):
+        """Nobody outside `deep` can name `inner`. So code in another file has to take the way that a `pub use` opens."""
+        dot = "pub struct Dot { pub x: u8 } pub struct Own { pub x: u8 }"
+        with patch.dict(self.FILES, {"lib.rt": "pub mod deep; ", "deep.rt": "mod inner; pub use inner::Dot as Point; use inner::Own; pub struct Line { pub x: u8 }", "deep/inner.rt": dot}):
+            f = self.read("deep::Line")
+            self.assertEqual((f.skip, c.WAYS), (None, {"Dot": "crate::deep::Point", "Line": "crate::deep::Line"}))
+            body = "return Dot { x: 1 }; Own { x: 2 }; Line { x: 3 }"
+            self.assertEqual(c.seen_from(Path("lib.rt"), body), "return crate::deep::Point { x: 1 }; crate::deep::inner::Own { x: 2 }; crate::deep::Line { x: 3 }")
+            self.assertEqual(c.seen_from(Path("deep/inner.rt"), body), "return Dot { x: 1 }; Own { x: 2 }; crate::deep::Line { x: 3 }")
+
+    def test_structs_without_fields(self):
+        source = "#[derive(Clone, Copy)] pub struct Full; pub struct Empty {} pub struct Round(); pub fn f(x: Full, y: &Empty) -> Result<Round, Full> ensures { ⊤ } { loop {} }"
+        f, = c.read_functions(source)
+        self.assertEqual((f.skip, c.STRUCTS), (None, {"Full": [], "Empty": [], "Round": []}))
+        self.assertEqual(c.Ty("Full").samples(), [{}])
+        self.assertEqual((c.Ty("Full").literal({}), c.Ty("Full").rust_literal({}), c.shown("Full", {}), c.typed_value("Full", "Full")), ("record {}", "Full {}", "Full", {}))
+        self.assertEqual((c.read_value("record {}", "Full"), c.read_value("Err record {}", f.ret)), ({}, ["Err", {}]))
+        self.assertEqual(c.changes("Full", {}), [])
+        self.assertIn(": (v : Full) → v ≡ record {}\n", c.fields_lemma("Full"))
+        self.assertEqual(c.sample_inputs(f), [{"x": {}, "y": {}}])
+        self.assertIn("Err(Full {})", c.witness_body(f, {"inputs": {"x": {}, "y": {}}, "r": ["Err", {}], "s": ["Ok", {}]}, "r"))
+
+    def test_a_list_of_things_in_words(self):
+        # The first item of a list like that isn't the name of an enum's case.
+        source = "pub struct Full; pub enum Side { Full, Half(Full) } pub fn f(x: [Full; 2], y: Side, z: Side, t: [[u8; 128]; 2]) -> u8 ensures { ⊤ } { loop {} }"
+        f, = c.read_functions(source)
+        self.assertIsNone(f.skip)
+        for ty, value, text, data in (("[Full; 2]", [{}, {}], "[Full, Full]", ["Full", "Full"]), ("[Full; 1]", [{}], "[Full]", ["Full"]),
+                                      ("Side", ["Full"], "Full", {"Full": []}), ("Side", ["Half", {}], "Half(Full)", {"Half": ["Full"]}),
+                                      ("Vec<Side>", [["Half", {}], ["Full"]], "[Half(Full), Full]", [{"Half": ["Full"]}, {"Full": []}]),
+                                      ("[Vec<u8>; 2]", [c.Long(0, 2 ** 40)] * 2, "[[0; 1099511627776], [0; 1099511627776]]", ["[0; 1099511627776]"] * 2)):
+            with self.subTest(ty=ty, value=text):
+                value = c.shown(ty, value)
+                self.assertEqual((c.show_value(value), json.loads(c.as_json({"r": value}))), (text, {"r": data}))
+
+
+class Hidden(unittest.TestCase):
+    """Types that keep their insides to themselves: a contract sees what the model shows, and nobody can write such a value down."""
+
+    CLOCK = "#[derive(Clone, Copy)] pub struct Clock { minutes: u16 } impl std::marker::Model for Clock { ghost Value = { ℕ }; ghost Clock = { λ minutes. minutes / 60 }; }\n"
+    GAUGE = "#[derive(Clone, Copy)] pub struct Gauge { level: u8, ghost low: { level < 101 }, } pub struct Two { pub ghost both: { (a ≤ b) × (b < 9) }, a: u8, pub b: u8 }\n"
+
+    def read(self, signature, before=None):
+        f, = c.read_functions((self.CLOCK + self.GAUGE if before is None else before) + f"pub fn {signature} ensures {{ ⊤ }} {{ loop {{}} }}")
+        return f
+
+    def checked(self, source, *no, **how):
+        """What a check says about each function of this crate when AnTT refuses every lemma that begins like one of `no`, and takes the others. And the
+        lemmas of each build."""
+        builds, starts = [], tuple(f"pub couplet-{word}" for word in no)
+
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            builds.append(text)
+            if len(builds) == 1:
+                refusal = "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)"
+                return False, errors(text, "couplet-probe").replace("refused", refusal), 0
+            return (False, errors(text, starts), 0) if any(line.startswith(starts) for line in text.splitlines()) else (True, "", 0)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder) / "work"), patch.object(c, "ROOT", Path(folder)), patch.object(c, "build", build):
+            (src := Path(folder) / "demo/src").mkdir(parents=True)
+            (src.parent / "BUILD.bazel").write_text(build_file("rattle_library", "demo"))
+            (src / "lib.rt").write_text(source)
+            report = c.check_crate(src.parent, **{"witness": False, "log": lambda _: None, **how})
+        return {e["function"]: e for e in report["functions"]}, builds
+
+    def test_what_couplet_knows_of_them(self):
+        f = self.read("f(x: Clock, y: &Gauge) -> Two")
+        self.assertIsNone(f.skip)
+        self.assertEqual((c.HIDDEN, c.GHOSTS, c.PRIVATE), ({"Clock": []}, {"Gauge", "Two"}, {"Gauge", "Two"}))
+        self.assertEqual(c.STRUCTS, {"Clock": None, "Gauge": [("level", "u8")], "Two": [("a", "u8"), ("b", "u8")]})
+        for field in ("level: u8, ghost low: ℕ", "ghost low: { level < 101 }, level: f32"):   # what isn't a claim stays unread
+            self.assertIn("is unsupported", self.read("f(x: Odd) -> u8", f"pub struct Odd {{ {field} }} ").skip)
+
+    def test_a_hidden_input_is_a_name(self):
+        f = self.read("f(x: Clock, n: u8) -> u8")
+        self.assertEqual(c.candidate_inputs(f, 2), [{"x": "in_x", "n": 0}, {"x": "in_x", "n": 1}])
+        self.assertEqual([c.fits("Clock", value) for value in ("in_x", "in_self", "7", 7, {}, "in_x + 1")], [True, True, False, False, False, False])
+        self.assertEqual((c.ctx_at(f), c.given_at(f)), ("(ct : Trivial {𝓁}) (cc : ThisCall) (in_x : Clock)", "ct cc in_x"))
+        # A lemma about one input holds for every value that this one can have, and a report says so.
+        text = c.confirm_lemma(f, {"inputs": {"x": "in_x", "n": 0}, "r": 0, "s": 1}, "Unit", "?", 0)
+        self.assertIn("(cc : ThisCall) (in_x : Clock) → ", text)
+        self.assertIn("f-ensures ct cc (in_x) (0) (1)", text)
+        self.assertEqual(c.shown_at(f, {"x": "in_x", "n": 0}), {"x": "any Clock", "n": 0})
+        # The body asks nothing about it either.
+        self.assertIn("if n == 0 { return 1; }", c.witness_body(f, {"inputs": {"x": "in_x", "n": 0}, "r": 0, "s": 1}, "s"))
+        self.assertEqual(c.candidate_inputs(self.read("f(x: Option<Clock>) -> u8"), 9), [{"x": ["None"]}])   # inside another type it has no name
+        self.assertEqual(c.candidate_inputs(self.read("f(x: (Clock, u8)) -> u8"), 9), [])
+
+    def test_a_result_that_nobody_can_write_down(self):
+        f = self.read("f(x: Clock) -> Clock")
+        self.assertEqual((c.Ty("Clock").samples(), c.changes("Clock", "in_x")), ([], []))
+        self.assertEqual((c.read_value("in_x", "Clock"), c.read_value("(in_x)", "Clock"), c.read_value("7", "Clock")), ("in_x", "in_x", None))
+        self.assertEqual(c.Ty("Clock").same("res_r", "res_s"), [("res_r ≡ res_s", "Clock")])
+        self.assertEqual(c.modeled_in(f), ["Clock"])
+        with patch.object(c, "STRUCT_NAMES", {"Clock": "Clock-Value"}):
+            self.assertEqual(c.lone_lemma("Clock"), "pub couplet-lone-Clock-Value : (v w : Clock-Value) → v ≡ w\ncouplet-lone-Clock-Value v w = grind")
+
+    def test_a_model_that_shows_nothing(self):
+        """If a contract sees only one value of a type, any two results are the same to it. So a yes about that proves nothing."""
+        pin = "#[derive(Clone, Copy)] pub struct Pin { n: u8 } impl std::marker::Model for Pin { ghost Value = { Unit }; ghost Pin = { λ n. tt }; }\n"
+        for alike in (True, False):
+            entries, builds = self.checked(pin + "#[total] pub fn f(x: u8) -> Pin ensures { ⊤ } { Pin { n: x } }\n",
+                                           "impossible", "some", "every", "direct", "value", *["lone"] * (not alike))   # nobody can write a Pin down
+            entry = entries["f"]
+            self.assertIn("pub couplet-lone-Pin-Value : (v w : Pin-Value) → v ≡ w", builds[1])
+            if alike:
+                self.assertEqual((entry["verdict"], entry["reason"]), ("unknown", "unsupported"))
+                self.assertEqual(entry["why"], "to a contract every Pin looks the same, so it can't say which one comes back")
+            else:
+                self.assertEqual((entry["verdict"], entry["as_modeled"]), ("tight", ["Pin"]))
+
+    def test_when_rattles_own_proof_is_enough(self):
+        """A hidden type can be what keeps AnTT from telling whether a result exists. Then it's enough that Rattle proved `#[total]`. But a body may run out
+        of memory, so it isn't enough where a list in the answer could be too long for any computer."""
+        near, far = {"clock": "in_clock", "n": 1}, {"clock": "in_clock", "n": 2 ** 32 - 1}
+        for signature, ensures, enough in (("f(clock: &Clock, n: usize) -> u16", "result ≤ clock.now", (True, True)), ("f(clock: &Clock, n: usize) -> u16", "result ≡ 0", (False, False)),
+                                           ("f(clock: &Clock, n: usize) -> u16", "result ≡ a-clock", (False, False)), ("f(clock: &Clock, n: usize) -> Vec<u8>", "result ≡ replicate n clock.now", (True, False)),
+                                           ("f(clock: Clock, n: usize) -> (u8, Clock)", "result.1 ≡ clock", (True, False)), ("f(n: usize) -> Clock", "result ≡ n", (True, False)),
+                                           ("f(n: usize) -> usize", "result ≡ n", (False, False))):
+            with self.subTest(signature=signature, ensures=ensures):
+                f, = c.read_functions(self.CLOCK + f"pub fn {signature} ensures {{ {ensures} }} {{ loop {{}} }}")
+                f.gives_result = True
+                self.assertEqual((c.rattle_knows(f, near), c.rattle_knows(f, far)), enough)
+                f.gives_result = False
+                self.assertEqual((c.rattle_knows(f, near), c.rattle_knows(f, far)), (False, False))
+        self.assertEqual([c.biggest(value) for value in (7, "false", "in_clock", [], [0] * 40, [1, [300], {"x": 5}], ["Some", 3], {"n": ["pos", 2 ** 40]}, c.Long(0, 2 ** 38), [c.Long(9, 2)])],
+                         [7, 0, 0, 0, 40, 300, 3, 2 ** 40, 2 ** 38, 9])
+        # AnTT finds no result anywhere here. The clock explains that for the first two, up to the million.
+        source = self.CLOCK + ("#[total] pub fn hour(clock: &Clock) -> u16 ensures { result ≡ clock.now } { clock.minutes / 60 }\n"
+                               "#[total] pub fn hours(clock: &Clock, n: u8) -> Vec<u8> ensures { result ≡ replicate n clock.now } { loop {} }\n"
+                               "#[total] pub fn more(clock: &Clock, n: usize) -> Vec<u8> ensures { result ≡ replicate n clock.now } { loop {} }\n"
+                               "#[total] pub fn zeros(clock: &Clock, n: u8) -> Vec<u8> ensures { result ≡ replicate n 0 } { loop {} }\n")
+        entries, _ = self.checked(source, "vacuous", "impossible", "some", "every", "direct", "answer", "value", "spelled")
+        for name in ("hour", "hours"):
+            self.assertEqual((entries[name]["verdict"], entries[name]["existence"]), ("tight", "total and verified; a result exists for every allowed input unless the code runs out of room, by Rattle's proof of #[total]"))
+        for name, at in (("more", "clock=any Clock n=4294967295" + c.TOO_LONG), ("zeros", "clock=any Clock n=0")):
+            self.assertEqual((entries[name]["verdict"], entries[name]["reason"]), ("unknown", "no_answer"))
+            self.assertEqual("at most one result passes, but Couplet found no result that does at " + at, entries[name]["why"])
+
+    def test_what_may_be_inside_a_type(self):
+        """A list of things that take no room can be as long as Rust allows. If a hidden type has one in it, no contract says how long that is. Couplet goes by
+        the names in the source, and what it doesn't know may be anything."""
+        both = {"list", "empty"}
+        for source, found in (("struct T { n: u8, on: Option<(u8, bool)> }", set()), ("struct T(pub u8, char, f32, Box<u8>);", set()), ("struct T;", {"empty"}), ("struct T { }", {"empty"}),
+                              ("struct T { n: Vec<u8> }", {"list"}), ("struct T { n: String }", {"list"}), ("struct T { n: &'static [u8] }", {"list"}), ("struct T<'a> { n: &'a str }", {"list"}),
+                              ("struct T { n: Vec<()> }", both), ("struct T { n: Vec<( )>, }", both), ("struct T { n: [u8; 0] }", {"empty"}), ("struct T { n: Vec<[u8; 0]> }", both), ("struct T { n: Vec<[u8; 4]> }", {"list"}),
+                              # Which number a name stands for, if that's plain to see.
+                              ("const N: usize = 4; struct T { n: [u8; N] }", set()), ("const N: usize = 0; struct T { n: [u8; N] }", {"empty"}), ("const N: usize = M; const M: usize = 3; struct T { n: [u8; N] }", set()),
+                              ("const N: usize = N; struct T { n: [u8; N] }", {"empty"}), ("const N: usize = 2 - 2; struct T { n: [u8; N] }", {"empty"}), ("struct T { n: [u8; other::N] }", {"empty"}),
+                              ("mod a { const N: usize = 0; } const N: usize = 4; struct T { n: [u8; N] }", {"empty"}), ("mod a { type Size = usize; const N: Size = 0; } const N: usize = 4; struct T { n: [u8; N] }", {"empty"}),
+                              # Nobody knows how many things stand behind a pointer.
+                              ("struct T { at: *mut u8, n: usize }", {"list"}), ("struct T { at: *const u8, n: usize }", {"list"}), ("struct T { at: *mut Full, n: usize } struct Full;", both), ("struct T { n: [u8; 2 * N] } const N: usize = 4;", {"empty"}),
+                              ("enum T { Only }", {"empty"}), ("enum T { A, B }", set()), ("enum T { None, Some(Vec<u8>) }", {"list"}), ("enum T { Full, B { at: u8 } } struct Full;", set()), ("union T { n: u8, m: Vec<Full> } struct Full;", both),
+                              ("type T = Vec<()>;", both), ("type T = [Vec<u8>; { 2 }];", both), ("type Row = Vec<u8>; struct T { n: Row }", {"list"}),
+                              # A type from somewhere else could have anything in it. A generic one has what it's given.
+                              ("struct T { n: Stranger }", both), ("struct T { n: PhantomPinned }", both), ("struct T<X> { n: Vec<X> }", {"list"}), ("struct Row<X> { n: Vec<X> } struct T { n: Row<()> }", both), ("struct Row<X: Copy, const N: usize> { n: X } struct T { n: Row<u8, 4> }", set()),
+                              ("struct A { n: Vec<B> } struct B; struct T { a: A }", both), ("struct A { b: Vec<T> } struct T { a: A }", {"list"}),
+                              ("struct Row<X = ()> { n: Vec<X> } struct T { n: Row }", both), ("struct Row<X = u8> { n: Vec<X> } struct T { n: Row }", {"list"}), ("const N: usize = 4; struct Row<const N: usize> { n: [u8; N] } struct T { n: Vec<Row<0>> }", both),
+                              ("struct T where u8: Copy { n: u8 }", both),
+                              # A case's own name and number say nothing. So with one case and nothing in it, there's nothing at all.
+                              ("enum T { Only {} }", {"empty"}), ("enum T { Only = 1 }", {"empty"}), ("enum T { r#Only }", {"empty"}), ("enum T { A = 1, B = 2 }", set()), ("struct T { n: Vec<Option<!>> }", both),
+                              # A crate can have a Box of its own, or another name for Vec, or take a type from Rattle's library that has the name of one of its own.
+                              ("struct Box { n: Vec<()> } struct T { n: Box }", both), ("use std::vec::Vec as Row; struct T { n: Row<()> }", both), ("use std::vec::{self, Vec as Row}; struct T { n: Row<u8> }", {"list"}),
+                              ("struct Iter { n: u8 } struct T { n: std::slice::Iter<'static, u8> }", both), ("mod a { struct Iter { n: u8 } } use core::{fmt, slice::Iter}; struct T { n: Iter<'static, u8> }", both),
+                              ("struct T { n: u8 } impl core::marker::Model for T { }", set()), ("struct Iter { n: u8 } struct T { n: Iter }", set()),
+                              # So can a macro that gets the name from whoever calls it.
+                              ("macro_rules! row { ($n:ident) => { struct $n(Vec<()>); } } row!(Row); mod a { struct Row; } struct T { n: Row }", both),
+                              ("macro_rules! row { ($n:ident) => { fn $n() {} } } row!(Row); struct Row { n: u8 } struct T { n: Row }", set()),
+                              ("macro_rules! size { ($n:ident) => { const $n: usize = 0; } } size!(N); mod a { const N: usize = 4; } struct T { n: [u8; N] }", {"empty"}),
+                              ("const N: usize = 0; mod a { const M: usize = 4; } use crate::N as M; struct T { n: [u8; M] }", {"empty"}), ("const N: usize = 3; use crate::N as M; struct T { n: [u8; M] }", set()),
+                              # What a ghost field says is no part of the value, and neither is an attribute.
+                              ("struct T { n: u8, ghost low: { rows ≡ [] }, }", set()), ("#[repr(C)] struct T { #[doc(hidden)] n: u8 }", set()), ("pub(crate) struct T { pub(crate) n: u8 }", set())):
+            with self.subTest(source=source):
+                self.assertEqual({{c.LIST: "list", c.EMPTY: "empty"}[one] for one in c.what_is_inside([source])["T"]}, found)
+        self.assertEqual(c.what_is_inside(["struct T { n: Vec<u8> }", "struct T;"])["T"], {c.LIST, c.EMPTY})   # two crates can each have a T
+
+    def test_whose_type_a_name_means(self):
+        """`std::fmt::Error` takes no room, and most crates have an Error of their own that does. So Couplet reads which of them a name can lead to."""
+        own, both = "pub enum Error { Missing, Damaged }", {"list", "empty"}
+        for texts, found in (((own, "use std::fmt; struct T { n: Vec<fmt::Error> }"), both), ((own, "use std::fmt::*; struct T { n: Vec<Error> }"), both), ((own, "use std::fmt; use fmt::Error; struct T { n: Vec<Error> }"), both),
+                             ((own, "use std::{fmt::{self as text, Display}, vec::Vec}; struct T { n: Vec<text::Error> }"), both), ((own, "struct T { n: Vec<::std::fmt::Error> }"), both),
+                             ((own, "use std::fmt::{self, Display}; struct T { n: Vec<fmt::Error> }"), both),
+                             # Also by way of another file, or of a module that shows it to others.
+                             ((own, "pub use std::fmt::Error as Failure;", "use crate::a::Failure as Bad; struct T { n: Vec<Bad> }"), both), ((own, "pub use std::fmt::*;", "use crate::a::*; struct T { n: Vec<Error> }"), both),
+                             ((own, "pub use std::fmt;", "struct T { n: Vec<crate::a::fmt::Error> }"), both), ((own, "pub use ::std;", "use crate::a::std::fmt::Error; struct T { n: Vec<Error> }"), both),
+                             # One that only a module inside or a function has isn't the one out here.
+                             (("use std::fmt::*; mod a { pub enum Error { Missing, Damaged } } struct T { n: Vec<Error> }",), both), (("use std::fmt::*; fn f() { enum Error { Missing, Damaged } } struct T { n: Vec<Error> }",), both),
+                             (("use std::fmt::*; " + own + " struct T { n: Vec<Error> }",), {"list"}), (("mod a { " + own + " struct T { n: Vec<Error> } }", "use std::fmt::*;"), {"list"}),
+                             ((own + " mod a { use std::fmt::Error; struct T { n: Vec<Error> } }",), both),
+                             # A trait that has its name, or a module called core, says nothing about the crate's own.
+                             ((own + " impl std::error::Error for Error {} struct T { n: Vec<u8>, at: Error }",), {"list"}), ((own + " use std::error::Error as StdError; impl StdError for Error {} struct T { n: Vec<Error> }",), {"list"}),
+                             ((own + " struct T { n: Vec<Error> }", "use std::error::Error; fn f() {}"), {"list"}), ((own, "use crate::a::Error; struct T { n: Vec<Error> }"), {"list"}),
+                             (("pub struct Square(u8);", "use crate::core::Square; struct T { n: Vec<Square> }"), {"list"}), (("pub struct Square(u8);", "struct T { n: Vec<crate::core::Square> }"), {"list"}),
+                             # With everything from one of the library's modules at hand, only a name from right here is clear.
+                             (("use core::simd::prelude::*; struct Keys { n: [u32; 4] } struct T { n: Vec<Keys> }",), {"list"}), (("use core::simd::prelude::*; use crate::a::Keys; struct T { n: Vec<Keys> }", "pub struct Keys(u8);"), {"list"}),
+                             (("use core::simd::prelude::*; use crate::a::*; struct T { n: Vec<Keys> }", "pub struct Keys(u8);"), both), (("use core::simd::prelude::*; struct T { n: Vec<Swizzle> }",), both),
+                             (("use core::simd::prelude::*; mod a; struct T { n: Vec<a::Keys>, m: Vec<crate::a::Keys> }", "pub struct Keys(u8);"), {"list"}), ((own, "use std::*; struct T { n: Vec<fmt::Error> }"), both),
+                             (("use crate::a::*; struct T { n: Vec<Keys> }", "pub struct Keys(u8);"), {"list"}),
+                             # A way through a type or a parameter can lead anywhere. `::<` and the module behind `pub(in ..)` are no part of a type's name.
+                             (("pub struct Item(u8);", "struct T<I: Iterator> { n: Vec<I::Item> }"), both), (("pub struct Item(u8);", "struct T<I: Iterator> { n: Vec<<I as Iterator>::Item> }"), both), (("struct Item(u8); struct T { n: Vec<Self::Item> }",), both),
+                             (("struct Item(u8); struct Holds(u8);", "use other::Holds; struct T<X: Holds> { n: Vec<<X as Holds>::Item> }"), both),
+                             (("struct T { n: Vec::<()> }",), both), (("struct T { n: Vec::<u8> }",), {"list"}), (("struct Dot(u8); struct T { pub(in crate::shapes) n: Vec<Dot> }",), {"list"}),
+                             (("struct T { n: Vec<[u8; [1, 2][0] - 1]> }",), both), (("pub struct Row(u8);", "use crate::a::Row as Line; struct T { n: Vec<Line> }"), {"list"}), (("pub struct Row;", "use crate::a::Row as Line; struct T { n: Vec<Line> }"), both)):
+            with self.subTest(texts=texts):
+                self.assertEqual({{c.LIST: "list", c.EMPTY: "empty"}[one] for one in c.what_is_inside(list(texts))["T"]}, found)
+
+    def test_what_the_library_calls_its_own(self):
+        """Couplet knows what's in some of its types, unless something here has that name, too."""
+        tag, both = "macro_rules! tag { ($n:ident) => { pub struct $n; } } ", {"list", "empty"}
+        for texts, found in ((("use core::simd::prelude::*; struct T { low: u32x8, on: mask32x8 }",), set()), (("use core::simd::f32x4; struct T(f32x4, core::simd::usizex2);",), set()), (("use core::simd::prelude::*; struct T { n: Vec<u8x16> }",), {"list"}),
+                             (("use std::sync::Arc; struct T { n: Arc<[u8; 4]> }",), set()), (("use std::rc::Rc; struct T { n: Vec<Rc<()>> }",), both), (("struct T { n: std::net::Ipv4Addr }",), set()), (("use std::sync::Arc as Shared; struct T { n: Shared<u8> }",), set()),
+                             (("use std::collections::{HashMap, VecDeque}; struct T { n: VecDeque<u8>, m: HashMap<u8, char> }",), {"list"}), (("use std::collections::VecDeque; struct T { n: VecDeque<()> }",), both),
+                             (("use std::algebra::Element; struct Sums; struct T { n: Element<Sums> }",), {"empty"}), (("use std::marker::PhantomData; struct T { n: Vec<u8>, m: PhantomData<u8> }",), both),
+                             (("use std::algebra::Element; struct T { n: Element }", "pub struct Element(Vec<u8>);"), both),
+                             (("use core::simd::prelude::*; struct T { n: u32x8 }", "pub struct u32x8;"), both), (("use std::sync::Arc; struct T { n: Arc<u8> }", "pub struct Arc<X>(X);"), both), (("use std::sync::Arc; struct T { n: Arc<u8> }", tag + "tag!(Arc);"), both),
+                             (("use crate::a::Row as Arc; struct T { n: Vec<Arc> }", "pub struct Row;"), both), (("use std::fmt::Error as Arc; struct T { n: Vec<Arc> }", "pub enum Error { Missing, Damaged }"), both)):
+            with self.subTest(texts=texts):
+                self.assertEqual({{c.LIST: "list", c.EMPTY: "empty"}[one] for one in c.what_is_inside(list(texts))["T"]}, found)
+
+    def test_a_type_that_a_macro_wrote(self):
+        """Whoever calls the macro says its name. A type of the same name may be another one, and only the calls of such a macro count."""
+        tag, own, both = "macro_rules! tag { ($n:ident) => { pub struct $n; } } ", "struct Row(u8); struct T { n: Vec<Row> }", {"list", "empty"}
+        for texts, found in (((tag + "tag!(Row);", own), both), ((tag + "tag!{ Row }", own), both), ((tag + "tag!(Other); fn f(r: Row) -> bool { matches!(r, Row(1)) }", own), {"list"}), ((tag + "tag!(Row); struct T { n: Vec<Row> }",), both),
+                             # By way of another macro, under another name, or given to one.
+                             ((tag + "macro_rules! two { ($a:ident) => { tag!($a); } } two!(Row);", own), both), ((tag + "pub(crate) use tag as make;", "use crate::a::make; make!(Row);", own), both),
+                             ((tag + "tag!(Row);", "struct Row(u8);", "use crate::a::Row as Line; struct T { n: Vec<Line> }"), both),
+                             ((tag + "macro_rules! with { ($m:ident) => { $m!(Row); } } with!(tag);", own), both), (("macro_rules! tag { ($($n:ident),*) => { $(pub struct $n;)* } } tag!(Other, Row);", own), both),
+                             # `Vec` stays what it is.
+                             (("macro_rules! tag { ($n:ident, $t:ty) => { struct $n($t); } } tag!(Other, Vec<u8>); use std::vec::Vec as Row; struct T { n: Row<u8> }",), {"list"}),
+                             # A file with a call that never ends isn't in the build, so it stops nothing.
+                             ((tag + "fn f() -> Vec<u32> { vec![1, 2,", own), {"list"}), ((tag + "tag!(Row", own), both)):
+            with self.subTest(texts=texts):
+                self.assertEqual({{c.LIST: "list", c.EMPTY: "empty"}[one] for one in c.what_is_inside(list(texts))["T"]}, found)
+
+    def test_a_list_of_nothing_inside_a_type(self):
+        """Then Rattle's proof doesn't say that a result exists: at the longest such list, one more doesn't fit, and a computer has room for it."""
+        for held, passes in (("Vec<u8>", True), ("Vec<()>", False), ("Vec<Tile>", False), ("Vec<[Tile; 2]>", False), ("Vec<Option<()>>", False)):   # the last one does take room, but Couplet doesn't look that closely
+            source = f"pub struct Tile; pub struct Wall {{ n: {held} }} impl Model for Wall {{ ghost Value = {{ ℕ }}; ghost Wall = {{ λ n. length n }}; }}\n" \
+                     "#[total] pub fn more(wall: Wall) -> Wall ensures { result ≡ wall + 1 } { loop {} }\n#[total] pub fn size(wall: &Wall) -> usize ensures { result ≡ wall } { 0 }"
+            with self.subTest(held=held):
+                entries, _ = self.checked(source, "vacuous", "impossible", "some", "every", "direct", "lone")   # so AnTT finds a result where Couplet looks, and has no proof for the rest
+                for name in ("more", "size"):
+                    self.assertEqual(entries[name]["verdict"], "tight" if passes else "unknown")
+                    self.assertEqual("the items of a list in a Wall may take no room, so it can be as long as Rust allows" in entries[name].get("why", ""), not passes)
+                entries, _ = self.checked(source, "vacuous", "impossible", "some", "every", "direct", "lone", "answer", "value", "spelled")   # and here it finds none
+                self.assertEqual(entries["size"]["verdict"], "tight" if passes else "unknown")
+                if not passes:
+                    self.assertEqual(entries["size"]["why"], "at most one result passes, but Couplet found no result that does at wall=any Wall. Rattle's proof of #[total] doesn't count here: "
+                                                             "the items of a list in a Wall may take no room, so it can be as long as Rust allows")
+        f = self.read("f(x: Clock) -> u8")
+        for inside, odd in (({"Clock": {c.LIST}}, None), ({"Clock": {c.EMPTY}}, None), ({"Clock": set()}, None), ({"Clock": {c.LIST, c.EMPTY}}, "Clock"), ({}, "Clock")):
+            with patch.object(c, "INSIDE", inside):
+                self.assertEqual(c.roomless(f), odd)
+
+    def test_what_a_ghost_field_says_is_a_fact(self):
+        f = self.read("f(x: Gauge, y: Two) -> Gauge")
+        self.assertEqual(c.Ty("Gauge").ranges("in_x"), ["Gauge-invariant {0} in_x", "in_x.level < 256"])
+        self.assertIn("(Gauge-invariant {0} (record { level = 3 })) × (3 < 256)", c.allowed_lemma(f, {"x": {"level": 3}, "y": {"a": 0, "b": 0}}, "Unit", 0))
+        self.assertIn("(Gauge-invariant {0} (record { level = 200 })) × ", c.impossible_lemma(f, {"x": {"level": 200}, "y": {"a": 0, "b": 0}}, "Unit", 0))
+        self.assertIn(" → Gauge-invariant {0} in_x → ", c.unique_omega(f, "Unit"))
+        self.assertIn(" → Gauge-invariant {0} res_r → ", c.unique_omega(f, "Unit"))
+        with patch.object(c, "SKIM", True):   # asked from next door, where Rattle doesn't tell
+            self.assertEqual(c.Ty("Gauge").ranges("in_x"), ["in_x.level < 256"])
+        self.assertFalse(c.Ty("Gauge").flat())
+        # Where it doesn't hold, there is no input. So nothing has to pass there.
+        self.assertEqual([c.guarded(self.read(f"f(x: {ty}) -> Two")) for ty in ("Gauge", "Option<&[Two]>", "Clock", "u8")], [True, True, False, False])
+        f, at, claim = self.read("f(x: Gauge) -> u8"), {"x": {"level": 200}}, "Gauge-invariant {0} (record { level = 200 })"
+        for lemma in (c.some_lemma(f, at, 0), c.some_lemma(f, at, 0, ruled_out=True), c.spelled_lemma(f, at, "refl", 0)):
+            self.assertIn(f"(cc : ThisCall) → {claim} → f-requires ct cc ", lemma)
+        self.assertIn("couplet-some0-f ct cc hc0 hq = absurd (grind (hc0, hq))", c.some_lemma(f, at, 0, ruled_out=True))
+        self.assertIn("couplet-spelled0-f ct cc _ hq = (_, refl", c.spelled_lemma(f, at, "refl", 0))
+
+    def test_a_ghost_field_can_rule_out_an_input(self):
+        """The same as with `requires`: with no input left, a contract promises nothing."""
+        big, take, rest = "#[derive(Clone, Copy)] pub struct Big { pub n: u8, ghost big: { 100 ≤ n } }\n", "pub fn f(b: &Big) -> u8 {}ensures {{ result ≡ b.now.n }} {{ b.n }}\n", ("impossible", "every")
+        for requires, none, no_input in (("", "the ghost fields rule out all of them", "the ghost fields allow"),
+                                         ("requires { b.now.n < 9 } ", "requires and the ghost fields rule out all of them", "requires and the ghost fields allow")):
+            source = big + take.format(requires)
+            entry = self.checked(source, *rest)[0]["f"]
+            self.assertEqual((entry["verdict"], entry["why"]), ("impossible", "no input is allowed: " + none))
+            entry = self.checked(source, *rest, "vacuous", "allowed")[0]["f"]
+            self.assertEqual((entry["verdict"], entry["reason"], entry["why"]), ("unknown", "no_input", "at most one result passes, but Couplet found no input that " + no_input))
+            self.assertIsNone(entry["allowed_input"])
+            entries, builds = self.checked(source, *rest, "vacuous", "allowed-f-0", "allowed0")
+            self.assertEqual(entries["f"]["verdict"], "tight")
+            self.assertIn("allowed_input", entries["f"])
+            self.assertIn("Big-invariant {0} (record { n = ", builds[-1])
+
+    def test_the_lines_that_rattle_checks(self):
+        self.read("f(x: Clock, y: &Gauge) -> Two")
+        # The way to the type that Couplet read, and its name as the signature has it. Those can be two types.
+        self.assertIn("(v: crate::Clock) -> Clock { return v; let _f: fn() = couplet_has_model::<Clock>; }", c.type_check_line("Clock"))
+        self.assertIn("(v: crate::Gauge) -> (u8, ) {", c.type_check_line("Gauge"))
+        self.assertIn("(v: crate::Two) -> (u8, u8, ) {", c.type_check_line("Two"))
+        # `impl Model for Clock` can also be about another Clock, in a module or made by a macro. Then this one has no model, and Rattle says so.
+        line = "fn couplet_has_model<CoupletT: ::core::marker::Model>() {}"
+        for signature, asked in (("f(x: Clock, y: &Clock) -> u8", 1), ("f(x: Gauge) -> u8", 0)):
+            f, f.file = self.read(signature), Path("lib.rt")
+            with tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "src").mkdir()
+                (Path(folder) / "src/lib.rt").write_text(self.CLOCK + self.GAUGE)
+                info = c.write_type_checks(Path(folder), [f], {})
+                self.assertEqual((Path(folder) / "src/lib.rt").read_text().count(line), asked)
+        source = self.CLOCK + "pub fn f(x: Clock) -> u8 ensures { ⊤ } { 0 }"
+        with patch.object(c, "type_check_failures", lambda output, info, lemmas: ({(rel, "Clock") for rel, data in info.items() if "Clock" in data["types"]}, set())):
+            self.assertEqual(self.checked(source)[0]["f"]["why"], "not checked: Rattle says Clock isn't the struct Couplet read")
+
+    def test_a_type_that_holds_one(self):
+        """To a contract a shelf with a clock on it is `Shelf-Value`, and its enums keep the plain name in front of their cases."""
+        with tempfile.TemporaryDirectory() as folder, patch.dict(c.STRUCT_NAMES), patch.dict(c.CASES):
+            (src := Path(folder) / "src").mkdir()
+            (src / "lib.rt").write_text(self.CLOCK + "pub mod dials; pub struct Shelf { pub clock: Clock, pub n: u8 } pub enum Task { Wind(Shelf), Idle } pub enum Plain { Idle, Go } "
+                                                     "pub struct Low { pub shelf: Shelf, ghost low: { shelf.n < 9 } } pub fn f(x: Shelf, y: Low, z: dials::Turn) -> Task ensures { ⊤ } { loop {} }")
+            (src / "dials.rt").write_text("pub enum Turn { Turn(crate::Clock), Both { a: crate::Task } }")
+            f, = c.read_crate(Path(folder), src / "lib.rt")
+            self.assertIsNone(f.skip)
+            self.assertEqual(c.STRUCT_NAMES, {"Clock": "Clock-Value", "Shelf": "Shelf-Value", "Task": "Task-Value", "Plain": "Plain", "Low": "Low-Value", "Turn": "dials-Turn-Value"})
+            self.assertEqual(c.CASES, {"Task": "Task", "Turn": "dials-Turn"})
+            self.assertEqual([c.Ty(ty).before for ty in ("Task", "Plain", "Turn")], ["Task.", "Plain.", "dials-Turn."])
+            self.assertEqual(c.Ty("Low").claim, "Low-invariant")
+            self.assertEqual(c.own_imports("demo", {"Shelf", "Task", "Turn", "Low", "Plain"}), [
+                "from Rattle.demo.contracts use Low-Value, Low-invariant, Shelf-Value, Task-Value, dials-Turn-Value", "from Rattle.demo.types use Plain, Task, dials-Turn"])
+
+    def test_every_way_to_give_a_model(self):
+        for way in ("Model", "marker::Model", "std::marker::Model", "::core::marker::Model"):
+            with self.subTest(way=way):
+                self.assertEqual(c.with_model(f"impl {way} for Clock {{ }} impl {way} for crate::dials::Dial {{ }} impl Clone for Other {{ }}"), {"Clock", "Dial"})
+
+    def test_a_list_of_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (src := Path(folder) / "src").mkdir()
+            (src / "lib.rt").write_text(self.CLOCK + self.GAUGE + "pub fn a(x: &[Clock]) -> u8 ensures { ⊤ } { 0 } pub fn b(x: Vec<Gauge>) -> u8 ensures { ⊤ } { 0 } "
+                                                                 "pub fn c(x: (Clock, u8)) -> [Option<Clock>; 2] ensures { ⊤ } { loop {} }")
+            functions = {f.name: f for f in c.read_crate(Path(folder), src / "lib.rt")}
+            self.assertEqual(c.STRUCT_NAMES, {"Clock": "Clock-Value", "Gauge": "Gauge", "Two": "Two"})
+            self.assertEqual(c.own_imports("demo", {"Clock", "Gauge", "u8"}), ["from Rattle.demo.contracts use Clock-Value, Gauge-invariant", "from Rattle.demo.types use Gauge"])
+        self.assertEqual({name: f.skip for name, f in functions.items()}, {
+            "a": "a &[Clock] is a list of something that hides its insides", "b": None, "c": "a [Option<Clock>; 2] is a list of something that hides its insides"})
+
+    def test_in_a_file_of_its_own(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(c.STRUCT_NAMES):
+            (src := Path(folder) / "src").mkdir()
+            (src / "lib.rt").write_text("pub mod dials; pub use dials::{Clock, Gauge}; pub fn a(x: &Clock, y: Gauge) -> Gauge ensures { ⊤ } { y }")
+            (src / "dials.rt").write_text(self.CLOCK + self.GAUGE)
+            f, = c.read_crate(Path(folder), src / "lib.rt")
+            self.assertEqual(c.STRUCT_NAMES, {"Clock": "dials-Clock-Value", "Gauge": "dials-Gauge", "Two": "dials-Two"})
+            self.assertEqual(c.own_imports("demo", {"Clock", "Gauge"}), [
+                "from Rattle.demo.contracts use dials-Clock-Value, dials-Gauge-invariant", "from Rattle.demo.types use dials-Gauge"])
+            self.assertEqual(c.Ty("Gauge").ranges("in_y"), ["dials-Gauge-invariant {0} in_y", "in_y.level < 256"])
+
+    def test_who_has_to_make_one(self):
+        """`hunt` runs the code, and `compare` tries inputs of its own. Both would have to write such a value down."""
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder)):
+            (src := Path(folder) / "demo_shut/src").mkdir(parents=True)
+            (src.parent / "BUILD.bazel").write_text(build_file("rattle_library", "demo_shut"))
+            (src / "lib.rt").write_text(self.CLOCK + self.GAUGE + "pub fn a(x: Clock) -> u8 ensures { ⊤ } { 0 } pub fn b(x: Option<Gauge>) -> u8 ensures { ⊤ } { 0 }")
+            for among in (True, ["a", "b"]):
+                report = c.check_crate(src.parent, among=among, log=lambda _: None)
+                self.assertEqual({e["function"]: e["why"] for e in report["functions"]}, {
+                    "a": "not checked: Couplet can't make a Clock to try things with: it hides its insides",
+                    "b": "not checked: Couplet can't make a Gauge to try things with: its ghost field wants a proof"})
+
+    def test_read_says_first_what_it_cannot_take(self):
+        source = self.CLOCK + self.GAUGE + "pub fn a(x: Clock) -> u8 ensures { ⊤ } { 0 } pub fn b(x: Gauge) -> u8 ensures { ⊤ } { 0 }"
+        for name, why in (("a", "a Clock yet: it hides its insides"), ("b", "a Gauge yet: it has a ghost field")):
+            for wanted in ({}, {"at": ["x=7"]}, {"result": ["1"]}):   # and not that 7 isn't a clock
+                entries, builds = self.checked(source, only=name, wanted=wanted)
+                self.assertEqual((entries[name]["why"], builds), (f"not checked: `couplet read` can't take {why}", []))
+
+    def test_what_a_report_says(self):
+        tight = {"verdict": "tight", "strategy": "omega", "as_modeled": ["Clock"]}
+        self.assertEqual(c.detail_of(tight), "proved by omega; what counts of a Clock is what its model shows")
+        loose = {"verdict": "loose", "counterexample": {"inputs": {"x": {"low": 3}}, "r": 1, "s": 0}, "made_inside": ["Opener", "Two"]}
+        self.assertEqual(c.detail_of(loose), "x={low: 3} → both 1 and 0 pass; only this crate's own code can make such an Opener or a Two")
+        self.assertEqual([c.an(name) for name in ("i8", "u8", "Option<u8>", "Unit", "&str")], ["an i8", "a u8", "an Option<u8>", "a Unit", "a &str"])
+
+
+class LongLists(unittest.TestCase):
+    """Lists that are too long to write down, like the 2^38 bytes that a cipher takes at most."""
+
+    LIMIT = 2 ** 38 + 1
+
+    def test_in_every_language(self):
+        long = c.Long(0, self.LIMIT)
+        self.assertEqual((c.size(long), list(long), long == c.Long(0, self.LIMIT), long == c.Long(1, self.LIMIT), long == [0]), (self.LIMIT, [0], True, False, False))
+        self.assertEqual([c.begins(*lists) for lists in ((long, [0, 0]), (long, long), (long, [1]), (long, []), ([0], long), ([1, 2], [1]), ([1], [1, 2]))],
+                         [True, True, False, True, False, True, False])
+        for ty, antt, rust in ((c.SLICE, f"record {{ now = replicate {{A = ℕ}} {self.LIMIT} 0 }}", f"&[0; {self.LIMIT}]"), ("Vec<u8>", f"replicate {{A = ℕ}} {self.LIMIT} 0", None),
+                               ("[u8]", f"replicate {{A = ℕ}} {self.LIMIT} 0", f"[0; {self.LIMIT}]")):
+            with self.subTest(ty=ty):
+                self.assertEqual(c.Ty(ty).literal(long), antt)
+                self.assertEqual(c.Ty(ty).rust_literal(long), rust or c.BUILT_IN["Vec"].removesuffix("Vec") + f"from_array([0; {self.LIMIT}])")
+                self.assertEqual(c.shown(ty, long), f"[0; {self.LIMIT}]")
+        self.assertEqual(c.Ty("&[bool]").literal(c.Long("false", 200)), "record { now = replicate {A = Bool} 200 (false) }")
+        self.assertEqual(c.Ty("&str").rust_literal(c.Long(97, 200)), '&"a".repeat(200)')
+
+    def test_only_who_asks_for_one_gets_one(self):
+        f = c.Function("f", [("s", c.SLICE)], "u8", "", True, False, 0)
+        said = [f"`length in_s.now` = `{self.LIMIT}`"]
+        for bits, long, found in ((64, True, c.Long(0, self.LIMIT)), (64, False, None), (32, True, None)):
+            with self.subTest(bits=bits, long=long):
+                f.usize_bits = bits
+                self.assertEqual({"s": found} in c.allowed_inputs(f, "Unit", said, long=long), found is not None)
+        self.assertEqual([c.fits(c.SLICE, c.Long(0, n), 64, long=True) for n in (97, 2 ** 63 - 1, 2 ** 63)], [True, True, False])   # Rust's own limit
+        self.assertEqual([c.fits("&[u64]", c.Long(0, n), 64, long=True) for n in (2 ** 60 - 1, 2 ** 60)], [True, False])
+        self.assertFalse(c.fits("[u8; 200]", c.Long(0, 201), 64, long=True))
+
+    def test_a_proof_about_one(self):
+        # Told to unfold `replicate`, AnTT would write the list out. It needs to hear how long the list is instead.
+        f = c.Function("f", [("s", c.SLICE), ("n", "u8")], "u8", "", True, False, 0)
+        f.usize_bits = 64
+        at = {"s": c.Long(0, self.LIMIT), "n": 0}
+        text = c.confirm_lemma(f, {"inputs": at, "r": 0, "s": 1}, "Unit", "?", 0, "replicate A.b")
+        self.assertIn(f"({2 * self.LIMIT} < {2 ** 64})", text)
+        self.assertIn("\nunfolding A.b\n", text)
+        self.assertTrue(text.endswith("tt, grind (length-replicate), grind (length-replicate))"), text)
+        self.assertIn("\nunfolding replicate A.b\n", c.confirm_lemma(f, {"inputs": dict(at, s=[0]), "r": 0, "s": 1}, "Unit", "?", 0, "A.b"))
+        self.assertEqual((c.grind_with(at, ["append-nil"]), c.grind_with(dict(at, s=[]))), ("grind (append-nil, length-replicate)", "grind"))
+        self.assertEqual(c.changes(c.SLICE, at["s"]), [[], [0], [1]])
+        body = c.witness_body(f, {"inputs": at, "r": 0, "s": 1}, "s")
+        self.assertIn(f"if s.len() == {self.LIMIT} {{", body)
+
+    def test_a_buffer_that_long(self):
+        # The whole way for `fn fill(out: &mut [u8]) -> Result<(), Why>`: the search, the check of what it found, and both bodies.
+        f, = c.read_functions("pub enum Why { Long, Short } pub fn fill(out: &mut [u8]) -> Result<(), Why> ensures { 2 ^ 38 < length out.old → is_ok result ≡ false } { loop {} }")
+        f.usize_bits = 64
+        at = c.edge_inputs(f, f.clauses_text)[0]
+        self.assertEqual((at, c.shown_at(f, at)), ({"out": c.Long(0, self.LIMIT)}, {"out": f"[0; {self.LIMIT}]"}))
+        self.assertTrue(c.fits_input(f, at, {"0": at["out"], "1": ["Ok", {}]}, long=True))
+        self.assertFalse(c.fits_input(f, at, {"0": [], "1": ["Ok", {}]}, long=True))
+
+        def ask(lemmas, label):
+            keys = [key for _, _, key in lemmas.ranges]
+            return {key: ["the goal does not follow. `length v` = `7`, `v` = `Ok tt`"] for key in keys if key[0] == "part" or label == "edge" and "Err" not in lemmas.texts[key]}, None
+        found, imports = c.nearby_pairs([f], {"fill": [at]}, {"fill": ("Unit", "?", None)}, {"fill": []}, {"fill": []}, lambda more: c.Lemmas("demo", [f], more), ask,
+                                        labels=("edges", "edge"), only_result=True)
+        pair = found["fill"][0]
+        self.assertEqual(pair, {"inputs": at, "r": {"0": at["out"], "1": ["Err", ["Long"]]}, "s": {"0": at["out"], "1": ["Err", ["Short"]]}})
+        self.assertEqual(imports, ["from native.List use length-replicate"])
+        self.assertEqual(c.witness_body(f, pair, "s"), f" if (&*out).len() == {self.LIMIT} {{ return Err(Why::Short); }}")
+        self.assertIn("grind (length-replicate)", found["fill"][1])
+        self.assertEqual(c.named_answers({("fill", 0): (f, at)}, {"fill": [0]}, lambda: c.Lemmas("demo", [f]), ask, "x", {"fill": ""})[0][("fill", 0)][0]["1"], ["Ok", {}])
+
+    def test_how_a_long_list_is_shown(self):
+        for value, shown in (([0] * 24, f"[{', '.join('0' * 24)}]"), ([0] * 25, "[0; 25]"), ([1] + [0] * 24, "[1, 0 (24 times)]"), ([7, 7] + [0] * 30 + [1, 2], "[7, 7, 0 (30 times), 1, 2]"),
+                             ([[0] * 40, [0] * 3], "[[0; 40], [0, 0, 0]]"), (list(range(30)), str(list(range(30)))), ([], "[]"), ({"key": [0] * 32, "n": 1}, "{key: [0; 32], n: 1}")):
+            self.assertEqual(c.show_value(value), shown)
+        # And what's shown can be typed in again.
+        for value, rust in (([0] * 25, "&[u8]"), ([7, 7] + [0] * 30 + [1, 2], "[u16; 34]"), ([["Some", 3]] * 30 + [["None"]], "&[Option<u8>]"), ([[0] * 40] * 26, "&[[u8; 40]]"),
+                            ([[1] + [0] * 39, [2] * 40], "&[[u8; 40]]")):
+            self.assertEqual(c.typed_value(c.show_value(value), rust), value)
+        self.assertEqual([c.typed_value(text, "[u8; 3]") for text in ("[5; 3]", "[1, 5 (2 times)]", "[5; 4]", "[x; 3]", "[; 3]", "[5; -3]", "[5; 99999]")], [[5, 5, 5], [1, 5, 5], None, None, None, None, None])
+
+    def test_a_value_on_a_line_of_its_own(self):
+        said = "Take `in_x` = `5`, `v` =\n        `7 ∷ 8 ∷ []`, `length in_s.now` =\n   `274877906881`, `res_r` = `Ok\n (1)`"
+        self.assertEqual(c.printed_values(said), {"in_x": "5", "v": "7 ∷ 8 ∷ []", "length in_s.now": "274877906881", "res_r": "Ok\n (1)"})
+
+
+class Beside(unittest.TestCase):
+    """The search for a second answer right beside one that grind names, and at the numbers in a contract."""
+
+    TYPES = "#[derive(Clone, Copy)] pub enum Why { Long, Short, Shut } #[derive(Clone, Copy)] pub struct Door { key: u8, open: bool } pub enum Kind { A, B(u8), C }\n"
+
+    def function(self, signature, says="⊤"):
+        f, = c.read_functions(self.TYPES + f"pub fn {signature} ensures {{ {says} }} {{ loop {{}} }}")
+        self.assertIsNone(f.skip)
+        f.usize_bits = 64
+        return f
+
+    def search(self, f, inputs, passes, names=lambda part, at: "", tried=(), heard=(), says="?", unfolds="", **more):
+        """Runs the search with a stand-in for AnTT. `passes(at, answer)` says which answers meet the contract, `names(part, at)` is what grind says
+        about one part, None for a yes. With `unfolds`, no proof goes through before it may look inside that."""
+        self.asked, self.labels = [], []
+
+        def ask(lemmas, label):
+            refused = {}
+            self.labels.append(label)
+            for _, _, key in lemmas.ranges:
+                text = lemmas.texts[key]
+                if key[0] == "part":
+                    at, part = inputs[key[2][0]], re.search(r"→ v ≡ (res_r\S*) →", text)[1]
+                    said = names(part, at)
+                elif unfolds and f"unfolding {unfolds}\n" not in text:
+                    said = f"an `unfolding` line may name them: `{unfolds}`"
+                elif label.endswith("-pair"):
+                    said = None
+                else:
+                    self.asked.append(text)
+                    said = None if text in self.fine else "no"
+                if said is not None:
+                    refused[key] = [said]
+            return refused, None
+
+        real = c.answer_lemma
+
+        def answer_lemma(f, at, answer, *rest):
+            text = real(f, at, answer, *rest)
+            if passes(at, answer):
+                self.fine.add(c.MARKS_NEEDED.sub(r"«\g<0>»", text))
+            return text
+        self.fine = set()
+        with patch.object(c, "answer_lemma", answer_lemma):
+            found, imports = c.nearby_pairs([f], {f.name: inputs}, {f.name: ("Unit", says, None)}, {f.name: list(heard)}, {f.name: list(tried)},
+                                            lambda more: c.Lemmas("demo", [f], more), ask, **more)
+        self.imports = imports
+        return found[f.name][0] if found else None
+
+    def test_two_answers_that_pass(self):
+        f = self.function("f(x: u8) -> (u8, bool)")
+        # grind names 7 for the first part. The contract leaves the second one open.
+        pair = self.search(f, [{"x": 7}], lambda at, answer: answer["0"] == 7, lambda part, at: "the goal does not follow. Take `v` = `7`" if part == "res_r.0" else "no")
+        self.assertEqual(pair, {"inputs": {"x": 7}, "r": {"0": 7, "1": "false"}, "s": {"0": 7, "1": "true"}})
+        self.assertEqual(self.labels, ["parts", "nearby", "nearby-pair"])
+        # One answer that passes is no pair, and then there's no third question.
+        self.assertIsNone(self.search(f, [{"x": 7}], lambda at, answer: answer == {"0": 7, "1": "false"}, lambda part, at: "does not follow. Take `v` = `7`"))
+        self.assertEqual(self.labels, ["parts", "nearby"])   # those beside it have all been asked
+        self.assertIsNone(self.search(f, [{"x": 7}], lambda at, answer: False))
+        self.assertEqual(self.labels, ["parts", "nearby"])
+
+    def test_a_part_without_another_value(self):
+        # A yes says that every answer has the plainest value there. If that goes for each part, there's nothing to look for.
+        f = self.function("f(x: u8) -> (u8, bool)")
+        self.assertIsNone(self.search(f, [{"x": 7}], lambda at, answer: True, lambda part, at: None))
+        self.assertEqual((self.labels, self.asked), (["parts"], []))
+
+    def test_a_value_that_grind_is_not_sure_of(self):
+        f = self.function("f(x: u8) -> (u8, bool)")
+        unsure = lambda part, at: "`grind` found no proof. It did not look into `room x`, at `v` = `9`" if part == "res_r.0" else "no"
+        for right in (0, 9):   # it can be right, and the plainest value can be right
+            self.assertEqual(self.search(f, [{"x": 7}], lambda at, answer: answer["0"] == right, unsure)["r"]["0"], right)
+
+    def test_a_flag_that_goes_with_the_answer(self):
+        # After an error the door is shut, so neither change alone passes. An answer that changes nothing else comes first.
+        f = self.function("f(d: &mut Door, n: u8) -> Result<u8, Why>")
+        at = {"d": {"key": 3, "open": "false"}, "n": 0}
+        shut = lambda at, answer: answer["0"]["open"] == "true" and answer["1"][0] == "Err"
+        pair = self.search(f, [at], shut, lambda part, at: "`grind` stopped at its own limit of 4000000 steps")
+        self.assertEqual(pair, {"inputs": at, "r": {"0": {"key": 3, "open": "true"}, "1": ["Err", ["Long"]]}, "s": {"0": {"key": 3, "open": "true"}, "1": ["Err", ["Short"]]}})
+        # Two results are easier to read than two values of something inside. And one answer that passes is enough to start from.
+        once = lambda at, answer: answer in ({"0": {"key": 3, "open": "true"}, "1": ["Err", ["Long"]]}, {"0": {"key": 3, "open": "true"}, "1": ["Err", ["Shut"]]},
+                                             {"0": {"key": 2, "open": "true"}, "1": ["Err", ["Long"]]})
+        pair = self.search(f, [at] * 1, once, lambda part, at: "`grind` stopped at its own limit of 4000000 steps")
+        self.assertEqual((pair["r"]["1"], pair["s"]["1"], self.labels), (["Err", ["Long"]], ["Err", ["Shut"]], ["parts", "nearby", "nearby-beside", "nearby-pair"]))
+        # For the inputs at the edges, only the result changes.
+        self.assertIsNone(self.search(f, [at], shut, lambda part, at: "no", only_result=True))
+        self.assertFalse([text for text in self.asked if "new = (record { key = 3; open = true })" in text])
+
+    def test_a_proof_that_has_to_look_inside(self):
+        f = self.function("f(x: u8) -> u8")
+        pair = self.search(f, [{"x": 7}], lambda at, answer: True, lambda part, at: "no", unfolds="Rattle.demo.specs.low")
+        self.assertEqual((pair["r"], pair["s"], self.labels), (0, 1, ["parts", "nearby", "nearby-inside", "nearby-pair"]))
+        self.search(f, [{"x": 7}], lambda at, answer: True, lambda part, at: "no", heard=["an `unfolding` line may name them: `Rattle.demo.specs.low`"], unfolds="Rattle.demo.specs.low")
+        self.assertEqual(self.labels, ["parts", "nearby", "nearby-pair"])   # an earlier refusal said it already
+        # Then the pairs from before get another chance.
+        tried = [{"inputs": {"x": 9}, "r": 40, "s": 50}]
+        pair = self.search(f, [{"x": 7}], lambda at, answer: at == {"x": 9}, lambda part, at: "no", tried=tried, unfolds="A.b", heard=["an `unfolding` line may name them: `A.b`"])
+        self.assertEqual(pair, tried[0])
+
+    def test_what_grind_has_to_hear(self):
+        f = self.function("f(v: &mut Vec<u8>, s: &[u8])", "v.new ≡ v.old ++ s.now")
+        self.search(f, [{"v": [], "s": []}], lambda at, answer: False, lambda part, at: "no", says="Path (List ℕ) res_r (in_v.old ++ in_s.now)")
+        self.assertEqual(self.imports, ["from std.List use append-nil"])
+        self.assertTrue(all(text.endswith("grind (append-nil))") for text in self.asked), self.asked[0])
+        f = self.function("f(s: &[u8]) -> u8")
+        self.search(f, [{"s": c.Long(0, 1000)}], lambda at, answer: False, lambda part, at: "no")
+        self.assertEqual(self.imports, ["from native.List use length-replicate"])
+
+    def test_a_list_that_antt_cuts_off(self):
+        # AnTT prints about 200 characters of a list. What it printed goes in front, and then it's asked for the rest.
+        f = self.function("f(x: u8) -> (Vec<u8>, bool)")
+        asked, said = [], ["Take `v` = `251 ∷ 243 ∷\n   7 …`, `length res_r.0` = `5`", "Take `v` =\n `77 ∷ 1 ∷ 1 …`", "Take `v` = `12 ∷ []`"]
+
+        def ask(lemmas, label):
+            asked.append((label, [lemmas.texts[key] for _, _, key in lemmas.ranges]))
+            return {("part", "f", (0, i)): ["the goal does not follow. " + said[len(asked) - 1]] for _, _, (_, _, (_, i)) in lemmas.ranges if i == 0}, None
+        place, new_file = ("f", 0), lambda: c.Lemmas("demo", [f])
+        found, only, broken = c.named_answers({place: (f, {"x": 3})}, {"f": [0, 1]}, new_file, ask, "parts", {"f": ""})
+        self.assertEqual((found, only, broken), ({place: [{"0": [251, 243, 77, 1, 12], "1": "false"}] * 2}, set(), None))
+        self.assertEqual([(label, len(texts)) for label, texts in asked], [("parts", 2), ("parts-2", 1), ("parts-3", 1)])
+        self.assertIn(" → (v : List (ℕ)) → ".replace(" → (v", " (v"), asked[1][1][0])
+        self.assertIn(" → ((251) ∷ (243) ∷ v) ≡ res_r.0 → v ≡ ([])\n", asked[1][1][0])
+        self.assertIn(" → ((251) ∷ (243) ∷ (77) ∷ (1) ∷ v) ≡ res_r.0 → v ≡ ([])\n", asked[2][1][0])
+        # It stops at some point, and a build that breaks off later doesn't spoil what the first one said.
+        for stop, times in ((lambda *_: ({("part", "f", (0, 0)): ["does not follow. `v` = `1 ∷ 2 ∷ 3 …`"]}, None), 5), (None, 2)):
+            asked.clear()
+
+            def ask_again(lemmas, label):
+                asked.append(label)
+                return stop(lemmas, label) if stop else ({("part", "f", (0, 0)): ["does not follow. `v` = `1 ∷ 2 …`"]}, None) if len(asked) == 1 else ({}, "timeout")
+            found, only, broken = c.named_answers({place: (f, {"x": 3})}, {"f": [0, 1]}, new_file, ask_again, "parts", {"f": ""})
+            self.assertEqual((found, broken, len(asked)), ({place: [{"0": [], "1": "false"}] * 2}, None, times))
+        for text, rust, items in (("`v` = `(record {a = 1; b = true}) ∷ record {a = 2; b", "Vec<(u8, bool)>", []), ("`v` = `Some 1 ∷ None ∷ So…`", "Vec<Option<u8>>", [["Some", 1], ["None"]]),
+                                  ("`v` = `(1 ∷ 2 ∷ []) ∷ (3 ∷ 4 …`", "Vec<[u8; 2]>", [[1, 2]]), ("`v` = `1 ∷ []`", "Vec<u8>", []), ("`w` = `1 ∷ 2 …`", "Vec<u8>", []), ("`v` = `x ∷ 2 …`", "Vec<u8>", [])):
+            self.assertEqual(c.cut_off(text, rust), items)
+
+    def test_the_last_look_for_an_answer(self):
+        # Everywhere else AnTT cuts off what a cipher gives for a long input, and so nothing else finds an answer there.
+        f = self.function("f(x: u8) -> Vec<u8>")
+        f.gives_result = f.total = True
+        right, labels = list(range(100, 165)), []
+
+        def ask(lemmas, label):
+            labels.append(label)
+            refused = {}
+            for _, _, key in lemmas.ranges:
+                text = lemmas.texts[key]
+                if key[0] == "part":
+                    front = text.count(") ∷ ")
+                    rest = right[front:]
+                    refused[key] = ["does not follow. Take `v` = `" + " ∷ ".join(map(str, rest[:40])) + (" …`" if len(rest) > 40 else " ∷ []`")]
+                elif c.Ty("Vec<u8>").literal(right) not in text:
+                    refused[key] = ["no"]
+            return refused, None
+        shapes = {"f": ("Unit", "res_r ≡ cipher in_x", None)}
+        place = ("f", 0)
+        found, broken, every, *_ = c.settle_inputs({place: (f, {"x": 3}, True)}, {"f": ""}, {place: []}, shapes, lambda: c.Lemmas("demo", [f]), ask, ask=ask)
+        self.assertEqual((broken, found[place]["result"], labels[-3:]), (None, right, ["answer-h", "answer-h-2", "answer-i"]))
+        self.assertEqual(found[place]["key"][0], "answer")
+        # Without the time for it, the rest stays as it was.
+        busy = lambda lemmas, label: ({}, "timeout")
+        found, broken, *_, late = c.settle_inputs({place: (f, {"x": 3}, True)}, {"f": ""}, {place: []}, shapes, lambda: c.Lemmas("demo", [f]), ask, ask=busy)
+        self.assertEqual((found, broken, late), ({}, None, {"f"}))   # and the report says why
+
+    def test_the_last_look_at_many_inputs(self):
+        # Twelve inputs at a time. An answer that's found is tried at the others first, and one input without any ends it.
+        f = self.function("f(x: u8) -> Vec<u8>")
+        shapes, right = {"f": ("Unit", "res_r ≡ cipher in_x", None)}, lambda x: [9, 9] if x % 7 else [x, 8]
+
+        def look(has_answer):
+            labels = []
+
+            def ask(lemmas, label):
+                refused = {}
+                labels.append((label, len(lemmas.ranges)))
+                for _, _, key in lemmas.ranges:
+                    text = lemmas.texts[key]
+                    x = int(re.search(r"f-ensures ct cc \(?(\d+)", text)[1])
+                    if key[0] == "part":
+                        refused[key] = ["does not follow. Take `v` = `" + " ∷ ".join(map(str, right(x))) + " ∷ []`"] if has_answer(x) else ["no"]
+                    elif not has_answer(x) or c.Ty("Vec<u8>").literal(right(x)) not in text:
+                        refused[key] = ["no"]
+                return refused, None
+            places = {("f", x): (f, {"x": x}, x == 0) for x in range(30)}
+            found, broken, *_, late = c.settle_inputs(places, {"f": ""}, {place: [] for place in places}, shapes, lambda: c.Lemmas("demo", [f]),
+                                                  lambda lemmas, label: ({key: ["no"] for _, _, key in lemmas.ranges}, None), ask=ask)
+            self.assertEqual((broken, late), (None, set()))
+            return places, found, labels
+        places, found, labels = look(lambda x: True)
+        self.assertEqual({place: found[place]["result"] for place in places}, {place: right(at["x"]) for place, (_, at, _) in places.items()})
+        names = {re.search(r"^pub (\S+)", a["lemma"], re.M)[1] for a in found.values()}
+        self.assertEqual(len(names), len(places))   # they all end up in one file
+        self.assertEqual([label for label, _ in labels], ["answer-h", "answer-i", "answer-j", "answer-h2", "answer-i2"])
+        self.assertEqual(labels[2][1], (len(places) - 12) * 3)   # 0, 7 and the rest have three answers
+        self.assertEqual(labels[3][1], 3)   # only 14, 21 and 28 are left
+        _, found, labels = look(lambda x: x != 5)
+        self.assertEqual(([label for label, _ in labels], len(found)), (["answer-h", "answer-i"], 11))
+
+    def test_the_edges_of_a_contract(self):
+        f = self.function("f(k: Kind, pad: usize, data: &[u8], on: bool) -> u8", "2 ^ 14 + 1 < length data.now + 1 + pad → result ≡ 0")
+        found = c.edge_inputs(f, f.clauses_text)
+        plain = {"k": ["A"], "pad": 0, "data": [], "on": "false"}
+        self.assertEqual(found[:2], [dict(plain, pad=16385), dict(plain, pad=16384)])
+        for more in (dict(pad=16385), dict(data=c.Long(0, 16385)), dict(k=["C"], pad=16385), dict(k=["B", 0], data=c.Long(0, 16385)), dict(on="true", pad=16385)):
+            self.assertIn(dict(plain, **more), found)
+        self.assertLessEqual(len(found), 48)
+        self.assertEqual(c.edge_inputs(self.function("f(x: u8) -> u8", "300 < x"), "300 < x"), [])   # no u8 is that big
+        self.assertEqual(c.edge_inputs(self.function("f(x: &[u8; 4]) -> u8", "90 < 2"), "90 < 2"), [])
+        text = c.edge_inputs(self.function("f(x: &str) -> u8", "length x.now < 5"), "length x.now < 5")
+        self.assertEqual(text, [{"x": [97] * 6}, {"x": [97] * 5}])
+        inside = c.edge_inputs(self.function("f(x: Option<&[u8]>) -> u8", "length w.now ≤ 1000"), "length w.now ≤ 1000")
+        self.assertEqual(inside, [{"x": ["Some", c.Long(0, 1001)]}, {"x": ["Some", c.Long(0, 1000)]}])
+        below = c.edge_inputs(self.function("f(x: i32) -> u8", "x < 1000"), "x < 1000")
+        self.assertEqual(below, [{"x": ["pos", 1001]}, {"x": ["pos", 1000]}])
+
+    def test_no_computer_has_room(self):
+        f = self.function("f(x: &[u8], y: Option<&[u64]>) -> u8")
+        for ty, value, big in (("&[u8]", c.Long(0, 2 ** 56), False), ("&[u8]", c.Long(0, 2 ** 56 + 1), True), ("&[u64]", c.Long(0, 2 ** 53 + 1), True),
+                               ("&[()]", c.Long([], 2 ** 62), False), ("Option<&[u8]>", ["Some", c.Long(0, 2 ** 61)], True), ("Option<&[u8]>", ["None"], False),
+                               ("(u8, &[u8])", {"0": 1, "1": c.Long(0, 2 ** 61)}, True), ("&[[u8; 128]]", c.Long([0] * 128, 2 ** 49 + 1), True), ("&[u8]", [0] * 90, False)):
+            with self.subTest(ty=ty, value=c.shown(ty, value)):
+                self.assertEqual(c.too_big(ty, value, 64), big)
+        said = {"verdict": "loose", "counterexample": {"inputs": {"x": "[0; 2305843009213693952]"}, "r": 1, "s": 0}, "too_big": True}
+        self.assertEqual(c.detail_of(said), "x=[0; 2305843009213693952] → both 1 and 0 pass; no computer has room for that input")
+
+    def test_changes_take_turns(self):
+        self.function("f(d: Door) -> u8")
+        self.assertEqual(c.changes("Door", {"key": 3, "open": "false"}), [{"key": 4, "open": "false"}, {"key": 3, "open": "true"}, {"key": 2, "open": "false"}])
+        parts = [(["key"], "u8"), (["open"], "bool")]
+        self.assertEqual(c.close_answers({"key": 0, "open": "false"}, parts), [
+            {"key": 0, "open": "false"}, {"key": 0, "open": "true"}, {"key": 1, "open": "false"}, {"key": 0, "open": "true"}])
+        # Another case first, then two of them at once, then all the rest.
+        parts, answer = [(["n"], "u8"), (["on"], "bool"), (["said"], "Result<u8, Why>"), (["next"], "Option<u8>")], {"n": 0, "on": "false", "said": ["Ok", 5], "next": ["None"]}
+        found = c.close_answers(answer, parts)
+        on, err, some = {"on": "true"}, {"said": ["Err", ["Long"]]}, {"next": ["Some", 0]}
+        self.assertEqual(found[:8], [answer, *(dict(answer, **more) for more in (on, err, some, dict(on, **err), dict(on, **some), dict(err, **some), {"n": 1}))])
+        for more in ({"said": ["Ok", 6]}, {"said": ["Err", ["Short"]]}, {"said": ["Err", ["Shut"]]}, {"next": ["Some", 1]}):
+            self.assertIn(dict(answer, **more), found)
+
+    def test_a_bonus_leaves_time_for_the_rest(self):
+        clock, builds = [1000.0], []
+
+        def build(copy, target, timeout):
+            builds.append(timeout)
+            clock[0] += 50
+            return False, " --> Couplet.antt:1:1\n", 50
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "build", build), patch.object(c.time, "time", lambda: clock[0]):
+            (Path(folder) / "proofs").mkdir()
+            run, collect = c.asker(Path(folder), "demo", lambda text: None)
+            lemmas = SimpleNamespace(text="", ranges=[1], key_at=lambda line: None)
+            for _ in range(2):
+                self.assertEqual(collect(lemmas, "check"), ({}, "build"))
+            clock[0] += 1
+            self.assertEqual(collect(lemmas, "parts", bonus=10), ({}, "timeout"))   # 499 s are left, and a build usually takes 50
+            self.assertEqual((len(builds), builds[0], builds[1]), (2, c.CRATE_LIMIT, c.CRATE_LIMIT - 50))
+            self.assertEqual(collect(lemmas, "answer-h", bonus=4), ({}, "build"))   # near the end, less has to follow
+            self.assertAlmostEqual(builds[2], 0.3 * (c.CRATE_LIMIT - 101))
+            clock[0] = 1000 + c.CRATE_LIMIT - 201
+            self.assertEqual(collect(lemmas, "answer-h", bonus=4), ({}, "build"))
+            self.assertEqual(collect(lemmas, "answer-h", bonus=4), ({}, "timeout"))
+
+    def test_quick_questions_do_not_count_as_usual(self):
+        clock, took = [1000.0], [80, 5, 5, 5, 5]
+
+        def build(copy, target, timeout):
+            secs = took.pop(0)
+            clock[0] += secs
+            return False, " --> Couplet.antt:1:1\n", secs
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "build", build), patch.object(c.time, "time", lambda: clock[0]):
+            (Path(folder) / "proofs").mkdir()
+            run, collect = c.asker(Path(folder), "demo", lambda text: None)
+            lemmas = SimpleNamespace(text="", ranges=[1], key_at=lambda line: None)
+            collect(lemmas, "check")
+            for _ in range(4):
+                collect(lemmas, "parts", bonus=6)
+            self.assertEqual(took, [])   # 500 s left at the last one
+            clock[0] = 1000 + c.CRATE_LIMIT - 479
+            self.assertEqual(collect(lemmas, "parts", bonus=6), ({}, "timeout"))   # 6 * 80, not 6 * 20
+
+
+class SecondBody(unittest.TestCase):
+    """The other way to show both answers in Rust: a second function with the same contract, for crates with proofs of their own."""
+
+    SOURCE = ("struct T { n: u8 }\nimpl T {\n    /// It adds.\n    #[total]\n    #[no_mangle]\n    #[inline]\n    pub fn add(&mut self, x: &[u8]) -> u8\n        ensures { self.new.n ≡ self.old.n }\n"
+              "    { helper(); 7 }\n    fn next(self) {}\n}\n")
+    CEX = {"inputs": {"self": {"n": 2}, "x": [1]}, "r": {"0": {"n": 2}, "1": 7}, "s": {"0": {"n": 2}, "1": 8}}
+
+    def setUp(self):
+        self.f = c.read_functions(self.SOURCE)[0]
+        self.f.file = Path("lib.rt")
+
+    def test_the_second_function(self):
+        text, name = c.second_function(self.SOURCE, self.f, self.CEX, "s")
+        self.assertEqual(name, "impl-T-add".replace("add", "couplet_add") if self.f.cname == "impl-T-add" else self.f.cname.replace("add", "couplet_add"))
+        self.assertIn("{ helper(); 7 }\n", text)   # the first one stays as it is
+        second = text[text.index("{ helper(); 7 }"):]
+        self.assertIn("#[total]", second)
+        self.assertNotIn("no_mangle", second)   # two functions can't share that name
+        self.assertIn("pub fn couplet_add(&mut self, x: &[u8]) -> u8\n        ensures { self.new.n ≡ self.old.n }", second)
+        self.assertIn("return 8;", second)
+        self.assertIn(" Self::add(self, x) }\n", second)
+        self.assertTrue(text.endswith("\n    fn next(self) {}\n}\n"))
+        self.assertEqual(c.second_function(self.SOURCE, self.f, self.CEX, "s", "couplet__")[1], name.replace("couplet_", "couplet__"))
+        for odd in ({"unnamed": ["_"]}, {"levels": 1}):
+            with patch.multiple(self.f, **odd):
+                self.assertEqual(c.second_function(self.SOURCE, self.f, self.CEX, "s"), (self.SOURCE, None))
+
+    def test_no_name_hides_another(self):
+        # A pattern's name hides a parameter with the same name. Then the body would ask one list to be two different ones, and never return the answer.
+        source = "pub fn shadow(couplet_0: Vec<u8>, v: Option<Vec<u8>>, shadow: u8) -> u8 ensures { ⊤ } { 0 }"
+        f, = c.read_functions(source)
+        f.file, start = Path("lib.rt"), c.unused_start(source)
+        cex = {"inputs": {"couplet_0": [0], "v": ["Some", []], "shadow": 0}, "r": 0, "s": 1}
+        self.assertEqual((start, c.unused_start("fn f() {}"), c.unused_start("fn couplet_f(couplet__0: u8)")), ("couplet__", "couplet_", "couplet___"))
+        self.assertIn("if let Some(couplet__0) = &v { if let [] = couplet__0.as_slice() { if let [0] = (&couplet_0).as_slice()", c.witness_body(f, cex, "s", start))
+        text, name = c.second_function(source, f, cex, "s", start)
+        self.assertEqual(name, "couplet__shadow")
+        self.assertIn(" self::shadow(couplet_0, v, shadow) }", text)
+
+    def test_what_it_still_has_to_prove(self):
+        said = "\n".join(f"from Rattle.demo.crate.needs use {name}-goal" for name in ("T-couplet_add-ensures-1", "T-couplet_add-ensures-1", "T-add-ensures-1", "T-couplet_add-panic"))
+        plain, told = c.second_proofs(said, "demo", "T-couplet_add", self.f, self.CEX, "Rattle.demo.specs.low")
+        for proof in (plain, told):
+            self.assertEqual(re.findall(r"^pub (\S+)", proof, re.M), ["T-couplet_add-ensures-1", "T-couplet_add-panic"])
+            self.assertIn("\nunfolding replicate Rattle.demo.specs.low\n", proof)
+        self.assertIn(" known = first_of (grind_qf, grind (append-nil))\n", plain)
+        # Rattle takes no `let` inside `first_of`, so it has to stand in front.
+        self.assertIn(" known = let l0 : known.args.x.now ≡ (1 ∷ []) = grind in first_of (grind_qf, grind (append-nil, l0))\n", told)
+        long = dict(self.CEX, inputs={"self": {"n": 2}, "x": c.Long(0, 1000)})
+        self.assertIn("let l0 : length known.args.x.now ≡ (1000) = grind in ", c.second_proofs(said, "demo", "T-couplet_add", self.f, long)[1])
+        self.assertEqual(c.second_proofs("no goals", "demo", "T-couplet_add", self.f, self.CEX), [])
+
+    def test_every_goal_that_is_open(self):
+        # Rattle lists each goal, but it writes a ready answer only for the first one.
+        said = """error: `couplet_f` has goals that proofs/ doesn't answer
+  --> src/lib.rt:26:1
+      if-x-eq0 : { is : args.x ≡ 0; }
+    goal returns-then-x-eq0, line 28 : ⟦x ≤ result⟧ where x = args.x, result = 1
+      f : { result : ℕ; ensures : { value : ⟦x ≤ result⟧ where x = args.x, result = f.result; }; }
+    goal returns, line 28 : ⟦x ≤ result⟧ where x = args.x, result = f.result
+      from Rattle.demo.crate.needs use couplet_f-returns-then-x-eq0-goal
+      pub couplet_f-returns-then-x-eq0 {𝓁} : couplet_f-returns-then-x-eq0-goal {𝓁}
+
+error: `f` has goals that its tactic doesn't prove
+    goal returns-clause-two, line 9 : ⟦x ≤ result⟧ where x = args.x, result = 1
+      from Rattle.demo.crate.needs use f-returns-clause-two-goal
+"""
+        self.assertEqual(c.open_goals(said, "couplet_f"), ["couplet_f-returns", "couplet_f-returns-then-x-eq0"])
+        self.assertEqual(c.open_goals(said, "f"), ["f-returns-clause-two"])
+        self.assertEqual(c.open_goals(said, "x"), [])
+        for proof in c.second_proofs(said, "demo", "couplet_f", self.f, self.CEX):
+            self.assertEqual(re.findall(r"^pub (\S+)", proof, re.M), ["couplet_f-returns", "couplet_f-returns-then-x-eq0"])
+            self.assertLess(proof.rindex("\nfrom "), proof.index("\npub "))
+
+    def test_which_way_goes_first(self):
+        crate = c.HERE / "cases/bigger_weak"
+        f, = c.read_crate(crate, crate / "src/lib.rt")
+        cex = {"inputs": {"x": 0, "y": 0}, "r": 0, "s": 1}
+        for by_hand, accepted, ways in ((False, "return", ["return", "return"]), (False, "second", ["return", "second", "second"]), (True, "second", ["second", "second"]),
+                                        (True, "return", ["second", "return", "return"]), (False, "none", ["return", "second", "return", "second"])):
+            with self.subTest(by_hand=by_hand, accepted=accepted), tempfile.TemporaryDirectory() as folder:
+                tries = []
+
+                def make_copy(crate_dir, suffix=""):
+                    copy = Path(folder) / f"copy{suffix}"
+                    shutil.copytree(crate_dir, copy)
+                    (copy / "proofs").mkdir(exist_ok=True)
+                    (copy / "proofs/Lib.antt").write_text("pub bigger-ensures-1 = grind\n" if by_hand else "")
+                    return copy
+
+                def build(copy, target, timeout=0):
+                    tries.append("second" if "fn couplet_bigger" in (copy / "src/lib.rt").read_text() else "return")
+                    return tries[-1] == accepted, "refused", 1
+                with patch.object(c, "make_copy", make_copy), patch.object(c, "build", build), patch.object(c, "EVIDENCE", Path(folder) / "evidence"):
+                    bodies = c.build_witness(crate, "bigger_weak", crate / "src/lib.rt", f, cex, lambda text: None)
+                self.assertEqual((tries, set(bodies.values())), (ways, {"refused" if accepted == "none" else "accepted"}))
+
+    def test_the_next_proof_if_one_is_refused(self):
+        crate = c.HERE / "cases/own_proofs"
+        f, = (f for f in c.read_crate(crate, crate / "src/lib.rt") if f.name == "same")
+        cex, open_goal = {"inputs": {"a": [0, 0], "b": [0, 0]}, "r": "true", "s": "false"}, "error: `couplet_same` has goals that proofs/ doesn't answer\n    goal returns, line 30 : ⊤\n"
+        for needs, builds in (("", 1), ("first_of", 2), ("let l0", 3), ("never", 3)):
+            with self.subTest(needs=needs), tempfile.TemporaryDirectory() as folder:
+                proofs = []
+
+                def make_copy(crate_dir, suffix=""):
+                    return Path(shutil.copytree(crate_dir, Path(folder) / f"copy{suffix}"))
+
+                def build(copy, target, timeout=0):
+                    proofs.append((copy / "proofs/Couplet.antt").read_text())
+                    return needs in proofs[-1], open_goal, 1
+                with patch.object(c, "make_copy", make_copy), patch.object(c, "build", build), patch.object(c, "EVIDENCE", Path(folder) / "evidence"):
+                    bodies = c.build_witness(crate, "own_proofs", crate / "src/lib.rt", f, cex, lambda text: None)
+                    kept = sorted(p.name for p in c.EVIDENCE.glob("*.antt"))
+                self.assertEqual(bodies, dict.fromkeys(["true", "false"], "refused" if needs == "never" else "accepted"))
+                # It starts with no proof of its own, and what it tells Rattle about the lists comes last.
+                self.assertEqual([("first_of" in p, "let l0" in p) for p in proofs[:builds]], [(False, False), (True, False), (True, True)][:builds])
+                self.assertEqual(len(kept), 2 if needs in ("first_of", "let l0") else 0)

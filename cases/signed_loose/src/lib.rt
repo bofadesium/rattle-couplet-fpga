@@ -1,5 +1,7 @@
 //! Signed numbers, u128, chars and text. Each contract leaves room for a second answer.
 
+pub mod parts;
+
 #[derive(Copy, Clone)]
 pub struct Point { pub x: i32, pub y: i32 }
 

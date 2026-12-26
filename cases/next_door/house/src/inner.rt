@@ -1,0 +1,13 @@
+#[derive(Clone, Copy)]
+pub struct Deep { pub x: u32 }
+pub struct Kept { pub lo: u8 }
+#[derive(Clone, Copy)]
+pub struct Hidden { pub x: u8 }
+
+// A macro makes this Lamp, so Couplet doesn't see where it is.
+macro_rules! in_minutes { ($name:ident) => { struct $name { minutes: u16 } }; }
+in_minutes!(Lamp);
+impl core::marker::Model for Lamp {
+    ghost Value = { ℕ };
+    ghost Lamp = { λ minutes. minutes / 60 };
+}

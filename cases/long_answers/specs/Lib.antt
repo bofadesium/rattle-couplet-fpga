@@ -1,0 +1,9 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List, [], ◌∷◌
+
+-- Twelve numbers in a row, from n on, in front of the rest.
+abbrev twelve : ℕ → List ℕ → List ℕ
+twelve n rest = n ∷ (n + 1) ∷ (n + 2) ∷ (n + 3) ∷ (n + 4) ∷ (n + 5) ∷ (n + 6) ∷ (n + 7) ∷ (n + 8) ∷ (n + 9) ∷ (n + 10) ∷ (n + 11) ∷ rest
+
+abbrev pub marks : ℕ → List ℕ
+marks n = twelve n (twelve (n + 12) (twelve (n + 24) (twelve (n + 36) (twelve (n + 48) (twelve (n + 60) [])))))

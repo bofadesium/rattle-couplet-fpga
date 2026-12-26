@@ -1,0 +1,54 @@
+// Each of these is loose at one edge of its contract, and nowhere else.
+#![targets("x86_64-linux")]
+
+#[derive(Clone, Copy)]
+pub enum Why { Long, Odd, Shut }
+
+#[derive(Clone, Copy)]
+pub enum Kind { Text, Data(u8) }
+
+// Over the limit, the kind of error is open. No list that Couplet writes down is that long.
+#[total]
+pub fn send(msg: &[u8]) -> Result<usize, Why>
+    ensures fits { length msg.now ≤ 2 ^ 20 → result ≡ Ok (length msg.now) }
+    ensures long { 2 ^ 20 < length msg.now → elim result [ Ok v ↦ ⊥ | Err e ↦ ⊤ ] }
+{ if msg.len() <= 1 << 20 { Ok(msg.len()) } else { Err(Why::Long) } }
+
+#[total]
+pub fn send_fixed(msg: &[u8]) -> Result<usize, Why>
+    ensures fits { length msg.now ≤ 2 ^ 20 → result ≡ Ok (length msg.now) }
+    ensures long { 2 ^ 20 < length msg.now → result ≡ Err types.Long }
+{ if msg.len() <= 1 << 20 { Ok(msg.len()) } else { Err(Why::Long) } }
+
+// A buffer that's too long stays as it was, but nothing says what comes back.
+#[total]
+pub fn clear(out: &mut [u8]) -> bool
+    ensures short { length out.old ≤ 2 ^ 20 → result ≡ true }
+    ensures kept { out.new ≡ out.old }
+{ out.len() <= 1 << 20 }
+
+// Only one of the kinds has the open case, and only over the limit.
+#[total]
+pub fn stamp(kind: Kind, n: u32) -> Result<u32, Why>
+    ensures fits { n ≤ 70000 → result ≡ Ok n }
+    ensures text { 70000 < n → elim kind [ types.Text ↦ result ≡ Err types.Long | types.Data k ↦ elim result [ Ok v ↦ ⊥ | Err e ↦ ⊤ ] ] }
+{ if n <= 70000 { Ok(n) } else { Err(Why::Long) } }
+
+/// After an error it stays shut.
+#[derive(Clone, Copy)]
+pub struct Door { key: u8, shut: bool }
+
+impl Door {
+    // An error shuts the door. It says neither which error, nor what the key is then.
+    #[total]
+    pub fn open(&mut self, code: u8) -> Result<(), Why>
+        ensures yes { (self.old.shut ≡ false) × (code ≡ self.old.key) → (result ≡ Ok tt) × (self.new ≡ self.old) }
+        ensures no { elim result [ Ok v ↦ ⊤ | Err e ↦ self.new.shut ≡ true ] }
+        ensures still { self.old.shut ≡ true → elim result [ Ok v ↦ ⊥ | Err e ↦ ⊤ ] }
+        ensures wrong { code ≢ self.old.key → elim result [ Ok v ↦ ⊥ | Err e ↦ ⊤ ] }
+    {
+        if self.shut { return Err(Why::Shut); }
+        if code != self.key { self.shut = true; return Err(Why::Odd); }
+        Ok(())
+    }
+}

@@ -1,0 +1,7 @@
+// `lib` brings these out with a star. It has a Sun and a Moon of its own already, so those two stay in here.
+#[derive(Clone, Copy)]
+pub struct Sun { pub n: u16 }
+#[derive(Clone, Copy)]
+pub struct Moon { pub n: u16 }
+#[derive(Clone, Copy)]
+pub struct Crescent { pub n: u8 }

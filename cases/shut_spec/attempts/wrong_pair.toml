@@ -1,7 +1,7 @@
-# 20 bytes don't fit in 1 block of 16.
+# 77 bytes don't fit in 4 blocks of 16.
 [[attempt]]
 kind = "counterexample"
-inputs = { size = 20 }
-r = 1
-s = 2
-unfolding = "Rattle.shut_spec.specs.room"
+inputs = { size = 77 }
+r = 4
+s = 5
+unfolding = "Rattle.shut_spec.specs.room Rattle.shut_spec.specs.most"

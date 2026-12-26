@@ -16,6 +16,7 @@ import argparse
 import ast
 import contextlib
 import fcntl
+import functools
 import hashlib
 import io
 import itertools
@@ -56,15 +57,22 @@ SIGNED = {"i8": 8, "i16": 16, "i32": 32, "i64": 64, "i128": 128, "isize": 64}
 TEXTS = {"&str", "String"}   # a clause sees the bytes of a text
 SLICE = "&[u8]"
 SLICE_LIMIT = 96    # bytes: room for a 64-byte zlib match and 32 more
+ARRAY_LIMIT = 128   # items of a list whose type says how long it is, like the 128 bytes that SHA-512 works on at once
 SUPPORTED = set(WIDTHS) | set(SIGNED) | TEXTS | {"bool", "char"}
 BYTES = {"bool": 1, "char": 4, **{name: bits // 8 for name, bits in [*WIDTHS.items(), *SIGNED.items()]}}
 PAGE = 4096         # bytes: no type that Couplet reads starts at a multiple of more than this
 MILLION = 10 ** 6
 SHORT_LISTS = " with lists of up to a million items, longer ones weren't checked"
+TOO_LONG = ". Rattle's proof of #[total] doesn't count there: with a number over a million, a list in the answer may be too long for any computer"
+BY_RATTLE = " unless the code runs out of room, by Rattle's proof of #[total]"
 NUMBER_LIMIT = 512  # numbers in one value; with more, a lemma takes minutes
 CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
 BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
 SKIM = None   # `couplet skim` puts its way to ask here while it runs, see skim.py. It ends before the verdicts
+
+
+def out_of_time():
+    return f"over the {CRATE_LIMIT // 60} minute limit for one crate"
 
 
 # ---------------------------------------------------------------- reading the .rt source
@@ -74,8 +82,9 @@ class Function:
         self.name = name            # e.g. "bigger"
         self.params = params        # [(name, type)]
         self.ret = ret              # type of the result, e.g. "u8"
-        self.total = "#[total]" in attrs
+        self.total = "total" in attrs   # they come without the `#[` and the `]`
         self.gives_result = self.total   # whether Rattle's proof says that a result exists every time, see GIVES_UP
+        self.by_crate = False       # whether it goes by the marks at the top of its crate, see `total_on_top`
         self.has_ensures = has_ensures
         self.has_requires = has_requires
         self.levels, self.level_generic, self.logic_level = 0, False, "𝓁"
@@ -87,7 +96,8 @@ class Function:
         self.used_types = set()     # Rust type names used in signature and struct fields
         self.used_structs = []      # supported struct names used in signature
         self.method = False         # a fn in an `impl Type` block
-        self.block = 1              # and in which one, if the file has more than one for this type
+        self.block = None           # and what Rattle calls that block, by Couplet's reading
+        self.block_end = 0          # where the `}` of that block is
         self.private = False
         self.usize_bits = 32        # the fewest bits a usize can have in this crate
         self.unnamed = []           # the parameters written as `_`: no contract and no body can speak of them
@@ -115,7 +125,7 @@ class Function:
         `bits-impl-Bits-skip` for the method `bits::Bits::skip`. In the file's second `impl Bits` it's `bits-impl-Bits-2-skip`."""
         parts = self.name.split("::")
         if self.method:
-            parts = parts[:-2] + ["impl", parts[-2]] + [str(self.block)] * (self.block > 1) + parts[-1:]
+            parts = parts[:-2] + [self.block or f"impl-{parts[-2]}"] + parts[-1:]
         return "-".join(parts)
 
 
@@ -154,7 +164,7 @@ def strip_comments(text, antt=True):
         i, kind = m.end(), m[0][:2]
         if not depth and kind in ("{", "{-"):
             before = "".join(masked[head:m.start()])
-            if antt and (CLAUSE_HEAD.search(before) or GHOST_HEAD.search(before) or typed and before.strip() == "="):
+            if antt and (clause_before(before) or GHOST_HEAD.search(before) or typed and before.strip() == "="):
                 depth = 1
             typed = depth == 1 and before.rstrip().endswith(":")
             i = head = m.start() + 1
@@ -252,14 +262,34 @@ CLAUSE_WORDS = r"(requires|ensures|always|spec|total_if|panics_only_if|io|limite
 # `requires*` and `ensures io` are clauses about memory and system calls, beside the plain ones.
 CLAUSE_HEAD = re.compile(r"\b" + CLAUSE_WORDS + r"\b\s*(\*)?(\s*\bio\b)?(\s+[A-Za-z_][A-Za-z0-9_-]*)?\s*$")
 MORE_HEAD = re.compile(r"\s*(?:\{|for\b|(?P<ghost>ghost\s+[^\s:;{}()]+\s*:\s*\{)|" + CLAUSE_WORDS + r"\b)")
+IN_A_TYPE = re.compile(r"((?:->|:|\+|&(?:\s*'\w+)?|\b(?:mut|dyn|impl))\s*)" + CLAUSE_WORDS + r"\b")
 GOES_ON = re.compile(r"\s*(?:[]>),.=+*/%&|^-]|as\b|::)")   # behind the `}` of a constant in a type, like `[u8; { 2 * 2 }]`
 
 
-# The crate's plain structs: name -> [(field, type)], set by read_structs for the crate being checked.
+def clause_before(text):
+    """The word of a clause at the end of this text, right in front of its `{`, or None. A type can be called that, too: `fn f() -> spec {`."""
+    return CLAUSE_HEAD.search(IN_A_TYPE.sub(lambda m: m[1] + "_" * len(m[2]), text))
+
+
+# The crate's structs: name -> [(field, type)], set by read_structs for the crate being checked. None instead of the fields for a
+# type that keeps them to itself, struct or enum.
 STRUCTS = {}
+HIDDEN = {}         # those types: name -> the fields that a proof can name all the same. None at all if it has a model
+GHOSTS = set()      # the structs with a ghost field, a claim about the others that every value of the type meets
+PRIVATE = set()     # the crate's own structs with a private field. Nobody else can write one down
+DIM = set()         # types from next door with a private field in which a contract may not see everything
+SHOWN = {}          # what Couplet read in the types next door, for AnTT to confirm: (crate, name) -> (its name in AnTT, whether it's an
+                    # enum, the fields in each case as Rust reaches their types from here, the names of its own crate among them)
+NAMED = {}          # and all of those with a way to them: (crate, name) -> (its name in AnTT, that way)
+GIVEN = {}          # what AnTT wants to be given before it looks into one of them, as [(crate, name)]. That's so if it holds a text, for one
 STRUCT_NAMES = {}   # a submodule's struct is `bits-Bits` in AnTT
 ENUMS = {}          # the crate's own enums: name -> [(variant, [(field or None, type)])]
+CASES = {}          # an enum's cases can have another name in front than the enum, `Task.Wind` for a `Task-Value`: name -> `Task`
 HOMES = {}          # where each of those types is defined: name -> (file, module)
+WAYS = {}           # how the whole crate reaches the ones that a public path leads to: name -> path. Their own module can be shut
+NEXT_DOOR = {}      # the ones from a crate next door instead: name -> (that crate, how Rust reaches the type from here)
+INSIDE = {}         # what may be in a value of each type, for the hidden ones, see `what_is_inside`: name -> LIST, EMPTY, both or neither
+LIST, EMPTY = "a list of any length", "something that takes no room"
 BUILT_IN = {"Option": "core::option::Option", "Result": "core::result::Result", "Vec": "alloc::vec::Vec", "String": "std::string::String"}
 SUM_WORDS = {"Option", "Result", "Some", "None", "Ok", "Err"}
 CAN_DROP = set()    # the crate's own types that a body may simply leave behind. Rattle says when it can't
@@ -272,11 +302,16 @@ STRUCT_DEF = re.compile(r"\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 TYPE_DEF = re.compile(r"\b(?:struct|enum|union|type|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 USE_STMT = re.compile(r"\buse\s+")
 GHOST_BLOCK = re.compile(r"ghost\s*\{")   # AnTT. Its `use` brings a name into contracts and means nothing in Rust
-COUPLET_IS = re.compile(r"\bcouplet_is_[A-Za-z0-9_]*\b")
+COUPLETS_OWN = re.compile(r"\b(?:couplet_|Couplet[A-Z])\w*")   # how the names begin that Couplet writes into a copy
 
 
 def type_names_in(text):
     return set(IDENT.findall(text))
+
+
+def is_open_list(rust):
+    """`[u8]`, what a `&mut [u8]` points to. An array `[u8; 4]` isn't one, but a list of arrays `[[u8; 4]]` is."""
+    return rust.startswith("[") and len(split_top(rust[1:-1], ";")) == 1
 
 
 def read_type(text, own):
@@ -286,15 +321,14 @@ def read_type(text, own):
     text = re.sub(r"^& str$", "&str", text)
     if text in SUPPORTED or text in own or text == "()":
         return text
-    if m := re.fullmatch(r"&\s*\[(.*)\]", text):
-        item = read_type(m[1], own)
-        return f"&[{item}]" if item in {*WIDTHS, *SIGNED} else None
+    if len(re.findall(r"[<(\[&]", text)) > 128:   # deeper than Rattle allows, and each level would be one more step into this function
+        return None
     if m := re.fullmatch(r"\[(.*);\s*(\d+)(?:usize)?\s*\]", text):
         item = read_type(m[1], own)
-        return f"[{item}; {m[2]}]" if item and int(m[2]) <= SLICE_LIMIT else None
-    if m := re.fullmatch(r"\[([^;]*)\]", text):
-        item = read_type(m[1], own)
-        return f"[{item}]" if item in {*WIDTHS, *SIGNED} else None
+        return f"[{item}; {m[2]}]" if item and int(m[2]) <= ARRAY_LIMIT else None
+    if m := re.fullmatch(r"(&?)\s*\[(.*)\]", text):
+        item = read_type(m[2], own)
+        return f"{m[1]}[{item}]" if item and item != "()" else None
     if text.startswith("(") and text.endswith(")"):
         parts = [read_type(p, own) for p in split_types(text[1:-1])]
         return f"({', '.join(parts)}{',' if len(parts) == 1 else ''})" if parts and all(parts) else None
@@ -310,10 +344,10 @@ def read_reference(text, own):
     type. A slice `&[u8]` stays one type."""
     text = re.sub(r"&\s*'\w+\s*", "&", " ".join(text.split()))
     if whole := read_type(text, own):
-        return ("", whole) if not whole.startswith("[") or ";" in whole else ("", None)
+        return "", None if is_open_list(whole) else whole
     if m := re.fullmatch(r"&\s*(mut\b)?\s*(.*)", text):
         inner = read_type(m[2], own)
-        if inner and inner != "()" and (m[1] or not inner.startswith("[") or ";" in inner):
+        if inner and inner != "()" and (m[1] or not is_open_list(inner)):
             return "&mut" if m[1] else "&", inner
     return "", None
 
@@ -368,9 +402,15 @@ def type_places(f):
     return {(file, ty) for file, ty in found if ty in SUPPORTED or ty in own_types() or re.search(r"\b(Option|Result|Vec)<", ty)}
 
 
+def way_to(name):
+    """How the rest of the crate reaches one of its own types."""
+    return WAYS.get(name) or "::".join(filter(None, ["crate", HOMES[name][1], name]))
+
+
 def seen_from(file, text):
-    """Rust that Couplet writes into this file. A type from another file of the crate needs its full path there."""
-    far = {name: "::".join(filter(None, ["crate", module, name])) for name, (home, module) in HOMES.items() if home != file}
+    """Rust that Couplet writes into this file. A type from another file of the crate or from another crate needs its full path there."""
+    far = {name: way_to(name) for name, (home, _) in HOMES.items() if home != file}
+    far |= {name: way for name, (_, way) in NEXT_DOOR.items()}
     return re.sub(r"(?<![\w:.])([A-Za-z_]\w*)\b(?!\s*:(?!:))", lambda m: far.get(m[1], m[1]), text)
 
 
@@ -387,6 +427,31 @@ def used_types(f, file_structs):
 
 def own_types():
     return set(STRUCTS) | set(ENUMS)
+
+
+def is_hidden(rust):
+    """Whether this is a type that keeps its insides to itself. With an `impl Model`, a contract sees the model instead. And no code here
+    can reach the private fields of a type from another crate. To Couplet such a type is a name: it can prove something about every
+    value of it, but it can't write one down."""
+    return rust in HIDDEN
+
+
+def hides(rust):
+    return any(is_hidden(t) for t in parts_of(rust))
+
+
+def an(name):
+    return f"{'an' if name[:1] in 'AEIOaeio' else 'a'} {name}"
+
+
+def guarded(f):
+    """Does a ghost field say something about an input? Then nobody can call the function with one that breaks it, as if requires said so."""
+    return any(t in GHOSTS for _, ty in f.params for t in parts_of(ty))
+
+
+def not_plain(f):
+    """A type in this signature that is hidden or has a ghost field, or None."""
+    return next((t for ty in f.types for t in parts_of(ty) if t in HIDDEN or t in GHOSTS), None)
 
 
 def use_names(text):
@@ -453,13 +518,165 @@ def type_defs(source):
     return defs
 
 
-OWN_DEF = re.compile(r"\b(struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\s*([{(])")
+OWN_DEF = re.compile(r"\b(struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\s*([{(;])")
+GHOST_FIELD = re.compile(r"(?:\bpub(?:\s*\([^)]*\))?\s+)?\bghost\s+[^\s:;{}()]+\s*:\s*(?=\{)")
+SHORT_NAME = re.compile(r"[(\[{}\])]|\b(?:const\s+(\w+)\s*:\s*usize|type\s+(\w+))\s*=")   # and the brackets, to know what is at the top level
+NAME_PATH = r"(?:::\s*)?\b[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*"
 # On a field or a case, these attributes change nothing. Any other one, like cfg, could.
 PLAIN_ATTRIBUTES = re.compile(r"(?:#\[\s*(?:default|allow|expect|warn|deny|doc)\b[^\]]*\]\s*)+")
 
 
-def raw_types(source):
-    """The top-level structs and enums of a file, still as text: {name: (kind, body, whether a body can leave one behind)}."""
+def short_names(text):
+    """What a file gives a name at its top level, `const KEY_LEN: usize = 32;` or `type Key = [u8; KEY_LEN];`, as {(is it a type, name): text}.
+    A name for a type with parameters, like `type Pair<T> = (T, T);`, isn't one of these."""
+    found, depth = {}, 0
+    for m in SHORT_NAME.finditer(text):
+        if name := m[1] or m[2]:
+            inside = 0
+            for i in range(m.end(), len(text) if depth == 0 else 0):
+                inside += bracket_delta(text[i])
+                if text[i] == ";" and inside == 0:
+                    found[bool(m[2]), name] = "" if (bool(m[2]), name) in found else text[m.end():i].strip()   # one of two could be the wrong one
+                    break
+        else:
+            depth += bracket_delta(m[0])
+    return found
+
+
+def length_of(node):
+    """The number that a sum of plain numbers comes to, read by ast. None if Rust would refuse it for a length."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    a, b = (length_of(node.left), length_of(node.right)) if isinstance(node, ast.BinOp) else (None, None)
+    sign = type(node.op).__name__ if a is not None and b is not None else ""
+    n = a + b if sign == "Add" else a - b if sign == "Sub" else a * b if sign == "Mult" else \
+        a // b if sign == "FloorDiv" and b else a % b if sign == "Mod" and b else \
+        a << b if sign == "LShift" and b < 64 else a >> b if sign == "RShift" and b < 64 else -1
+    return n if 0 <= n < 2 ** 64 else None
+
+
+class Names:
+    """The names for lengths and types in a crate and in the ones it needs. Couplet writes each of them out before it reads a type. It
+    may look at the wrong one, and that does no harm: Rattle compares every type that Couplet read with the real one, and a wrong
+    guess ends as DRAFT."""
+
+    def __init__(self, folder, sources):
+        self.folder, self.modules, self.near, self.known, self.doors = folder, {}, {}, {}, None
+        for _, module, source in sources:
+            text, uses = strip_comments(source), []
+            for _, said, _, place, _, about in uses_in(text):
+                path, _, given = said.partition(" as ")
+                path = path.removesuffix("::self").split("::")
+                if not place and "in a macro" not in about:
+                    uses.append((given or path[-1], path))
+            self.modules[tuple(filter(None, module.split("::")))] = short_names(text), uses
+
+    def inside(self, module):
+        """What writes out a type that stands in this module, `shapes::flat`."""
+        return lambda text: self.written_out(tuple(filter(None, module.split("::"))), text)
+
+    def next_to(self, name):
+        """The names in a crate that this one needs, or None if Couplet can't read it."""
+        if self.doors is None:
+            self.doors = dict(next_door(self.folder))
+        if name not in self.near:
+            self.near[name] = None
+            with contextlib.suppress(CoupletError, ValueError, IndexError, OSError):
+                if name in self.doors and not unfollowed(self.doors[name]) and (root := root_file(self.doors[name])) and root.stem == "lib":
+                    self.near[name] = Names(self.doors[name], [(None, module, file.read_text()) for file, module in module_files(self.doors[name], root)])
+        return self.near[name]
+
+    def find(self, is_type, place, path, used=(), seen=None, stars=True):
+        """What a path means in this module: (the Names it's in, its module there, its text), or None. The first name of a `use shapes::*`
+        may not come from a star in the same module itself, since a few of those have more ways through each other than anyone can try."""
+        seen, state = set() if seen is None else seen, (self.folder, place, stars, *path)
+        if not path or place not in self.modules or state in seen:
+            return None
+        seen.add(state)
+        head, *rest = path
+        if head in ("crate", "self", "super"):
+            above = {"crate": (), "self": place, "super": place[:-1]}[head]
+            return None if head == "super" and not place else self.find(is_type, above, rest, used, seen)
+        own, uses = self.modules[place]
+        if not rest and own.get((is_type, head)):
+            return self, place, own[is_type, head]
+        if rest and (*place, head) in self.modules:
+            return self.find(is_type, (*place, head), rest, used, seen)
+        for line in uses:
+            (given, leads), star = line, line[0] == "*"
+            if head and (stars if star else given == head) and (self.folder, place, line) not in used:
+                if found := self.find(is_type, place, leads[:-1] + path if star else leads + rest, (*used, (self.folder, place, line)), seen, stars and not star):
+                    return found
+        crate, inside = (rest[:1] or [None], rest[1:]) if head == "" else ([head], rest)
+        near = self.next_to(crate[0]) if inside else None
+        return near.find(is_type, (), inside, used, seen) if near else None
+
+    def length(self, place, text, depth=0):
+        """The number behind a length like `KEY_LEN`, `gcm::TAG_LEN` or `(1 << 14) + 256`, or None."""
+        if (place, text, depth) not in self.known:
+            self.known[place, text, depth] = self.worked_out(place, text, depth)
+        return self.known[place, text, depth]
+
+    def worked_out(self, place, text, depth):
+        said = []
+        for word in re.findall(rf"\d\w*|{NAME_PATH}|<<|>>|\S", re.sub(r"^\s*\{(.*)\}\s*$", r"\1", text)):
+            if m := re.fullmatch(r"(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:usize)?", word):
+                said.append(str(int(m[1].replace("_", ""), 0 if m[1][1:2] in ("x", "o", "b") else 10)))
+            elif re.fullmatch(NAME_PATH, word):
+                found = self.find(False, place, re.split(r"\s*::\s*", word)) if depth < 20 else None
+                said.append(str(found[0].length(found[1], found[2], depth + 1) if found else None))
+            else:
+                said.append({"/": "//"}.get(word, word))
+        try:
+            return length_of(ast.parse(" ".join(said), mode="eval").body)
+        except (SyntaxError, ValueError, RecursionError, TypeError):
+            return None
+
+    def written_out(self, place, text, depth=0):
+        """A type without the short names: `&Key` as `&[u8; 32]`. A name that Couplet can't follow stays."""
+        if (key := (place, text, depth, "type")) not in self.known:   # each once: a name can stand for two of a name for two of a name …
+            self.known[key] = self.spelled(place, text, depth)
+        return self.known[key]
+
+    def spelled(self, place, text, depth):
+        def put(m):
+            if m[1]:
+                n = self.length(place, m[1])
+                return m[0] if n is None else f"; {n}]"
+            if m[0][0] == "'" or m[0] in SUPPORTED or m[0] in BUILT_IN or depth > 20:
+                return m[0]
+            found = self.find(True, place, re.split(r"\s*::\s*", m[0]))
+            return found[0].written_out(found[1], found[2], depth + 1) if found else m[0]
+        whole = re.sub(rf"'\w+|;([^;\[\]]+)\]|{NAME_PATH}", put, text)
+        return whole if len(whole) < 5000 else text
+
+
+def parts_written_out(kind, body, written_out):
+    """The fields or cases between a type's brackets, with the short names in their types written out."""
+    found = []
+    for part in split_types(body):
+        if kind.startswith("enum"):
+            m = re.fullmatch(r"((?:#\[[^\]]*\]\s*)*\w+\s*)([({])(.*)([)}])", part, re.S)
+            part = m[1] + m[2] + parts_written_out(m[2], m[3], written_out) + m[4] if m else part
+        elif not part.startswith("ghost"):
+            head = re.match(r"(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?" + r"(?:\w+\s*:(?!:))?" * kind.endswith("{"), part)[0]
+            part = head + written_out(part[len(head):])
+        found.append(part)
+    return ", ".join(found)
+
+
+def without_ghosts(body):
+    """The fields of a struct without the ghost fields among them, such as `ghost low: { level ≤ 100 },`. That's a claim about the
+    others, and no part of the value."""
+    while m := GHOST_FIELD.search(body):
+        body = body[:m.start()] + body[matching_close(body, m.end(), "{", "}") + 1:].lstrip().removeprefix(",")
+    return body
+
+
+def raw_types(source, written_out=None):
+    """The top-level structs and enums of a file, still as text: {name: (kind, body, whether a body can leave one behind)}. `written_out`
+    gives a type without the file's short names. The kind is the word and the bracket behind the name, `struct{`, with `+ghost` if it has
+    a ghost field, or `hidden` for a type with a model."""
     text = strip_comments(source)
     raw, depth, i = {}, 0, 0
     while i < len(text):
@@ -471,14 +688,17 @@ def raw_types(source):
         if depth == 0 and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
             if m := OWN_DEF.match(text, i):
                 open_i = m.end() - 1
-                close = matching_close(text, open_i, m[3], ")" if m[3] == "(" else "}")
+                close = open_i if m[3] == ";" else matching_close(text, open_i, m[3], ")" if m[3] == "(" else "}")   # `struct Full;`
                 after = re.match(r"\s*(\w*)", text[close + 1:])[1]
                 body = text[open_i + 1:close]
                 above = re.search(r"(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?$", text[:i])[0]
                 drops = re.search(r"\bderive\([^)]*\b(Copy|Drop)\b", above) or re.search(rf"\bimpl\s+Drop\s+for\s+{m[2]}\b", text)
                 page = all(int(n) <= PAGE for n in re.findall(r"\balign\s*\(\s*(\d+)", above))
-                if m[2] not in {*SUPPORTED, *BUILT_IN, *ANTT_WORDS, *ANTT_TYPES, *with_model(text)} and after != "where" and page:
-                    raw[m[2]] = (m[1] + m[3], body, bool(drops))
+                plain = without_ghosts(body) if m[1] == "struct" else body
+                if m[2] not in {*SUPPORTED, *BUILT_IN, *ANTT_WORDS, *ANTT_TYPES} and after != "where" and page:
+                    raw[m[2]] = ("hidden", "", bool(drops)) if m[2] in with_model(text) else (
+                        m[1] + m[3] + "+ghost" * (plain != body),
+                        parts_written_out(m[1] + m[3], plain, written_out) if written_out else plain, bool(drops))
                 i = close + 1
                 continue
         i += 1
@@ -487,15 +707,15 @@ def raw_types(source):
 
 def with_model(text):
     """The types a file gives a model. A contract sees the model, not the fields."""
-    return set(re.findall(r"\bimpl\s+(?:\w+::)*Model\s+for\s+(?:\w+::)*(\w+)", text))
+    return set(re.findall(r"\bimpl\s+(?:::)?(?:\w+::)*Model\s+for\s+(?:::)?(?:\w+::)*(\w+)", text))
 
 
-def read_structs(source, others=None):
-    """The top-level structs and enums that Couplet can read, as {name: fields} and {name: variants}. No generics, no ghost
-    fields, plain field names and no model. Others stay unsupported: one missed field could make a loose contract look
-    tight. A type that holds itself never becomes readable. `others` has the types of the crate's other files, as raw_types
-    gives them."""
-    raw = {**(others or {}), **raw_types(source)}
+def read_structs(source, others=None, written_out=None):
+    """The top-level structs and enums that Couplet can read, as {name: fields} and {name: variants}. No generics and plain field
+    names. Others stay unsupported: one missed field could make a loose contract look tight. A type that holds itself never becomes
+    readable. A hidden one has None for its fields. `others` has the types of the crate's other files, as raw_types gives them, and the
+    ones of this file that have their model in another."""
+    raw = {**raw_types(source, written_out), **(others or {})}
 
     def parts_in(body):
         """The fields or cases, each without the attributes that change nothing. Any other one makes it unreadable."""
@@ -520,9 +740,12 @@ def read_structs(source, others=None):
         for name, (kind, body, _) in raw.items():
             if name in known:
                 continue
+            if kind == "hidden":
+                structs[name], changed = None, True
+                continue
             if kind.startswith("struct"):
-                fields = fields_in(body, kind == "struct(", known)
-                if fields:
+                fields = fields_in(body, kind.startswith("struct("), known)
+                if fields is not None:
                     structs[name], changed = fields, True
                 continue
             variants = []
@@ -537,10 +760,16 @@ def read_structs(source, others=None):
                 enums[name], changed = variants, True
     CAN_DROP.clear()
     CAN_DROP.update(name for name, (_, _, drops) in raw.items() if drops)
+    HIDDEN.clear()
+    HIDDEN.update({name: body.split() for name, (kind, body, _) in raw.items() if kind == "hidden"})
+    GHOSTS.clear()
+    GHOSTS.update(name for name in structs if raw[name][0].endswith("+ghost"))
+    PRIVATE.clear()
+    PRIVATE.update(name for name, (kind, body, _) in raw.items() if kind.startswith("struct") and not all(re.match(r"pub\b(?!\s*\()", part) for part in parts_in(body)))
     return structs, enums
 
 
-FN = r"((?:(?:const|unsafe|async|extern|asm)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)"
+FN = r"((?:(?:const|unsafe|async|extern|asm)\s+)*)fn\s+((?:r#)?[A-Za-z_][A-Za-z0-9_]*)"
 ANY_FN = re.compile(r"\b(?:(pub(?:\([^)]*\))?)\s+)?" + FN)
 
 
@@ -559,16 +788,16 @@ def renamed_types(defs):
             if depth == 0 and name in SUPPORTED - TEXTS or kind == "def" and name in {*SUM_WORDS, "Vec", "String"}}
 
 
-def read_functions(source, private=False, others=None, bare=False):
+def read_functions(source, private=False, others=None, bare=False, written_out=None):
     """Read top-level functions and inherent methods, public by default. With `bare`, those with no ensures count too."""
     STRUCTS.clear()
     ENUMS.clear()
-    structs, enums = read_structs(source, others)
+    structs, enums = read_structs(source, others, written_out)
     STRUCTS.update(structs)
     ENUMS.update(enums)
     file_structs = {**STRUCTS, **ENUMS}
     text = strip_comments(source)
-    all_fns = scan_functions(text)
+    all_fns = scan_functions(text, written_out)
     defs = type_defs(source)
     counts = {}
     for name, _, _ in defs:
@@ -580,7 +809,7 @@ def read_functions(source, private=False, others=None, bare=False):
     fn_counts = {}
     for f in all_fns:
         fn_counts[f.name] = fn_counts.get(f.name, 0) + 1
-    has_couplet_is = bool(COUPLET_IS.search(text))
+    has_couplets = bool(COUPLETS_OWN.search(text))
     for f in all_fns:
         if bare and f.skip == "no ensures":
             f.skip = f.bare_skip
@@ -588,8 +817,8 @@ def read_functions(source, private=False, others=None, bare=False):
         f.used_structs = sorted(f.used_types & set(file_structs))
         if fn_counts[f.name] > 1:
             f.skip = f"the name {f.name} is defined more than once in this file"
-        elif not f.skip and has_couplet_is:
-            f.skip = "the file already uses a name starting with couplet_is_"
+        elif not f.skip and has_couplets:
+            f.skip = "the file already has a name that begins like one of Couplet's own"
         elif not f.skip and (hit := sorted(renamed & f.used_types)):
             f.skip = f"{hit[0]} is renamed in this file"
         elif not f.skip and (hit := sorted(repeated & f.used_types)):
@@ -598,9 +827,9 @@ def read_functions(source, private=False, others=None, bare=False):
     return [f for f in all_fns if private or not f.private]
 
 
-def scan_functions(text):
+def scan_functions(text, written_out=None):
     """Every top-level function and inherent method in a file whose comments and strings are hidden."""
-    all_fns, blocks, depth, i = [], [], 0, 0
+    all_fns, blocks, depth, i, flat = [], {}, 0, 0, re.sub("->|>=|<=", "  ", text)   # those are no brackets
     while i < len(text):
         c = text[i]
         delta = bracket_delta(c)
@@ -609,29 +838,67 @@ def scan_functions(text):
         elif depth == 0:
             m = ANY_FN.match(text, i)
             if m and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-                fn, i = read_one(text, m)
+                fn, i = read_one(text, m, written_out=written_out)
                 all_fns.append(fn)
                 continue
-            # `impl Bits { ... }` (not `impl Trait for Bits`): its pub methods are `Bits::skip`.
-            m = IMPL.match(text, i)
-            if m and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-                close = matching_close(text, m.end() - 1, "{", "}")
-                blocks.append(m[1])
-                methods = read_methods(text, m.end(), close, m[1], ANY_FN)
-                for fn in methods:
-                    fn.block = blocks.count(m[1])
-                all_fns += methods
-                i = close + 1
+            # `impl Bits { ... }` (not `impl Trait for Bits`): its pub methods are `Bits::skip`. The others only count for the names.
+            if (m := IMPL_START.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and (head := impl_head(flat, m.end())):
+                called, start = block_name(head[0], blocks), head[1]
+                if m := IMPL.match(text, i):
+                    close = matching_close(text, start, "{", "}")
+                    methods = read_methods(text, start + 1, close, m[1], ANY_FN, written_out)
+                    for fn in methods:
+                        fn.block, fn.block_end = called, close
+                        fn.skip = fn.skip or (None if "-" in called else f"Couplet can't tell what Rattle calls this `impl {m[1]}`")
+                    all_fns += methods
+                    start = close + 1
+                i = start
                 continue
         i += 1
     return all_fns
 
 
+IMPL_START = re.compile(r"\bimpl\b\s*")
 IMPL = re.compile(r"\bimpl\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 
 
-def read_methods(text, start, end, owner, pattern):
-    """Read methods directly inside an impl block with `self` as a parameter."""
+def impl_head(text, i):
+    """What Rattle makes of the header of an `impl` block, and where the `{` of the block is: `impl-Ord-for-Point` for `impl<'a> Ord for Point {`.
+    None if it's no block. The header starts at `i`, behind the `impl`, and its `->`, `>=` and `<=` are blank. Rattle takes each word from its first ASCII
+    letter or digit on, so `impl _Bits` is `impl-Bits`, too. It leaves out the generics, the `where`, every level and what follows a `/`."""
+    levels = []
+    if text[i:i + 1] == "<":
+        close = matching_close(text, i, "<", ">")
+        levels = re.findall(r"\blevel\s+(\w+)", text[i:close])
+        i = close + 1
+    depth, end = 0, i
+    while end < len(text) and (depth or text[end] not in "{;"):
+        depth += {"(": 1, "[": 1, "<": 1, ")": -1, "]": -1, ">": -1}.get(text[end], 0)
+        end = matching_close(text, end, "{", "}") + 1 if text[end] == "{" else end + 1
+    if text[end:end + 1] != "{":
+        return None
+    said = re.split(r"\bwhere\b|/", text[i:end])[0]
+    for level in levels:   # `Bits<l>` is `Bits`
+        said = re.sub(rf"(?<=[<,])\s*{level}\s*(?=[,>])", "", said)
+    return "-".join(["impl", *re.findall(r"[A-Za-z0-9][A-Za-z0-9_]*", said)]), end
+
+
+def block_name(called, taken):
+    """The name of the next `impl` block in a file, if its header says `called`. The second one with a name gets a 2 behind it, unless a
+    block has that name already. `taken` has the names so far, each with the last number that Rattle gave."""
+    if called not in taken:
+        taken[called] = 1
+        return called
+    count = taken[called] + 1
+    while f"{called}-{count}" in taken:
+        count += 1
+    taken[called] = count
+    taken[f"{called}-{count}"] = 1
+    return f"{called}-{count}" if "-" in called else ""   # one without any word gets another kind of name
+
+
+def read_methods(text, start, end, owner, pattern, written_out=None):
+    """Read the functions directly inside an impl block, with `self` or without."""
     found, depth, i = [], 0, start
     while i < end:
         delta = bracket_delta(text[i])
@@ -641,7 +908,7 @@ def read_methods(text, start, end, owner, pattern):
             continue
         m = pattern.match(text, i) if depth == 0 else None
         if m and not (text[i - 1].isalnum() or text[i - 1] == "_"):
-            fn, i = read_one(text, m, owner)
+            fn, i = read_one(text, m, owner, written_out)
             fn.name = f"{owner}::{fn.name}"
             fn.method = True
             found.append(fn)
@@ -650,14 +917,23 @@ def read_methods(text, start, end, owner, pattern):
     return found
 
 
-def read_one(text, m, owner=None):
+ON_TOP = re.compile(r"\s*#\s*!\s*\[([^\[\]]*)\]")
+
+
+def total_on_top(text):
+    """Whether a crate says `#![total]` at the top of its root file, which marks each of its functions that says nothing else.
+    `#![total(derives)]` only means those that nobody wrote a body for. Further down, the words could belong to a macro."""
+    i = 0
+    while m := ON_TOP.match(text, i):
+        i, mark = m.end(), m[1].strip()
+        if re.match(r"total\b", mark):
+            return mark == "total"
+    return False
+
+
+def read_one(text, m, owner=None, written_out=None):
     visibility, modifiers, name = m.groups()
-    # The attributes are the `#[...]` lines just above. A line that holds more, like `#[inline] fn g() {}`, belongs to
-    # another item, and so do the lines above it.
-    above = text[:m.start()].rstrip().split("\n")
-    attrs = []
-    while above and re.fullmatch(r"\s*(#\[[^\]]*\]\s*)+", above[-1]):
-        attrs.append(above.pop().strip())
+    attrs, first = attributes_above(text, m.start())
     i = m.end()
     generic = text[i] == "<"
     levels_only = lifetimes = False
@@ -672,7 +948,7 @@ def read_one(text, m, owner=None):
     open_paren = text.index("(", i)
     close_paren = matching_close(text, open_paren, "(", ")")
     params, refs, unnamed, words = [], {}, [], set(re.findall(r"\w+", text[open_paren:close_paren])) - {"_"}
-    own_name = lambda ty: re.sub(r"\bSelf\b", owner, ty) if owner else ty
+    full = lambda ty: (written_out or str)(re.sub(r"\bSelf\b", owner, ty) if owner else ty)
     for p in split_types(text[open_paren + 1:close_paren]):
         p = PLAIN_ATTRIBUTES.sub("", p, count=1) if p.startswith("#") else p
         if ":" not in p:
@@ -681,7 +957,7 @@ def read_one(text, m, owner=None):
             pname, ptype = ("self", f"{'&' if me[1] else ''}{'mut ' if me[1] and me[2] else ''}{owner}") if me else (p, "self")
         else:
             pname, ptype = p.split(":", 1)
-            pname, ptype = pname.strip().removeprefix("mut ").strip(), own_name(ptype.strip())
+            pname, ptype = pname.strip().removeprefix("mut ").strip(), full(ptype.strip())
             if pname == "_":   # no name at all: the first one is `_` here, and the next ones are `_2`, `_3` and so on
                 pname = next(n for n in itertools.chain(["_"], (f"_{k}" for k in itertools.count(2))) if n not in words)
                 words.add(pname)
@@ -698,7 +974,7 @@ def read_one(text, m, owner=None):
     while i < len(text):
         if text[i] == "{":
             before = text[head_start:i]
-            word = CLAUSE_HEAD.search(before)
+            word = clause_before(before)
             close = matching_close(text, i, "{", "}")
             if word:
                 if signature_end is None:
@@ -715,7 +991,7 @@ def read_one(text, m, owner=None):
     signature = text[close_paren + 1:signature_end or body_open]
     result = signature.strip().removeprefix("->").strip()
     result = re.split(r"\b(?:where|logic)\b", result, maxsplit=1)[0]
-    ret = own_name(" ".join(result.split()) or "()")
+    ret = full(" ".join(result.split()) or "()")
     ref, readable_type = read_reference(ret, own_types())
     changing = ref == "&mut"   # its caller decides what a returned `&mut` holds in the end
     ret = readable_type if readable_type and not changing else ret
@@ -728,9 +1004,10 @@ def read_one(text, m, owner=None):
     fn.unnamed, fn.promises = unnamed, promises
     fn.private = visibility != "pub"
     fn.start = m.start()
-    fn.first = len("\n".join(above)) + bool(above) if attrs else m.start()
+    fn.first = first
     fn.is_const = "const" in modifiers.split()
     fn.clauses_text = text[signature_end:body_open] if signature_end is not None and body_open is not None else ""
+    fn.by_crate = not has_other_clauses(fn) and not re.search(r"\bpartial\b", " ".join(attrs))
     fn.signature = " ".join(text[m.start():signature_end or body_open].split())
     fn.levels = len(generics) if generic and levels_only else 0
     fn.logic_level, fn.level_generic = "𝓁", generic and levels_only
@@ -740,10 +1017,13 @@ def read_one(text, m, owner=None):
         least = re.search(r"\b" + logic.group(1) + r"\s*>=\s*(\d+)\b", signature)
         if least:
             fn.logic_level = f"{least.group(1)} ⊔ 𝓁"   # `where l >= 1`: the logic's level is at least 1
-    if modifiers:
-        fn.skip = "unsupported " + " ".join(modifiers.split()) + " fn"
+    if odd := " ".join(modifiers.split()).removeprefix("const").strip():
+        fn.skip = f"unsupported {odd} fn"
+    elif name.startswith("r#"):
+        fn.skip = "its name is one of Rust's own words"
     elif generic and not levels_only:
-        fn.skip = "generic over a type (its contract takes the type and its trait members)"
+        fn.skip = "generic over a number" if all(g.startswith(("level ", "const ")) for g in generics) else (
+            "generic over a type (its contract takes the type and its trait members)")
     elif "spec" in clauses:
         fn.skip = "it has a spec clause, which can take the place of the others"
     elif any(c in ("requires*", "ensures*", "always*", "io") for c in clauses):
@@ -770,7 +1050,9 @@ def read_one(text, m, owner=None):
             fn.skip = f"a {big} holds more than {NUMBER_LIMIT} numbers"
         if not fn.skip and ret == "()" and not after:
             fn.skip = "it returns nothing and changes none of its inputs"
-    if not fn.has_ensures and not modifiers and (not generic or levels_only):
+    if fn.skip and len(fn.skip) > 300:   # with a type that never ends
+        fn.skip = fn.skip[:300] + " …"
+    if not fn.has_ensures and not odd and (not generic or levels_only):
         fn.bare_skip, fn.skip = fn.skip, "no ensures"
     end = matching_close(text, body_open, "{", "}") + 1 if body_open is not None else len(text)
     more = MORE_HEAD.match(text, end)
@@ -818,6 +1100,21 @@ CRATE_PARTS = ("src", "specs", "lemmas", "proofs")
 SOURCE_SETTINGS = {"crate_edition", "crate_env", "crate_features", "debug_assertions", "processor"}   # with these, the same source can mean another thing
 
 
+def an_editors(name):
+    """Whether an editor leaves files like this one beside the real ones, like Vim's `.lib.rt.swp`, `lib.rt~` or `#lib.rt#`."""
+    return bool(re.fullmatch(r"\..*\.sw[a-p]|\.#.*|.*~|#.*#", name))
+
+
+def is_lock(path):
+    """Whether it's the link to nowhere that Emacs keeps beside a file while there are changes to save, `.#lib.rt`."""
+    return path.name.startswith(".#") and path.is_symlink() and not os.path.exists(path)
+
+
+def copy_tree(folder, copy):
+    """A copy of all of it, but Emacs' links."""
+    return shutil.copytree(folder, copy, ignore=lambda at, names: [n for n in names if is_lock(Path(at) / n)])
+
+
 def read_manifest(crate_dir):
     """(name, {name: entry}, folder) from the Rattle.json that lists this crate, in its folder or above it, or None."""
     here = crate_dir.resolve()
@@ -835,16 +1132,16 @@ def read_manifest(crate_dir):
     return None
 
 
-def read_graph(crate_dir):
+def read_graph(crate_dir, tests=False):
     """Every crate this one is made of, itself first: [(name, folder, [the names it needs], other settings)]. A name ends up in a
     path and in AnTT, so it has to be a plain one. Like cargo-rattle, this refuses a link in the folders it reads."""
-    graph = find_graph(crate_dir)
+    graph = find_graph(crate_dir, tests)
     for name, folder, _, _ in graph:
         if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
             raise CoupletError(f"couplet: cargo-rattle takes no crate called {name}. It wants lowercase letters, digits and _.")
         parts = [folder / part for part in CRATE_PARTS]
         inside = [Path(f) / n for part in parts if not part.is_symlink() for f, folders, names in os.walk(part) for n in folders + names]
-        if link := next((path for path in parts + inside if path.is_symlink()), None):
+        if link := next((path for path in parts + inside if path.is_symlink() and not is_lock(path)), None):
             raise CoupletError(f"couplet: {link} is a symbolic link, and cargo-rattle takes no crate with one.")
     return graph
 
@@ -859,9 +1156,10 @@ def own_label(project, build_file):
                  and (project / label[2:].partition(":")[0]).exists()), None)
 
 
-def find_graph(crate_dir):
+def find_graph(crate_dir, tests=False):
     """The crates of read_graph, not yet looked at. A crate names them in a Rattle.json or a BUILD.bazel. One with neither gets
-    std. Rattle's own library crates are only names here."""
+    std. Rattle's own library crates are only names here. With `tests`, the crates that only the tests need count as well."""
+    kinds = ("deps", "test_deps") if tests else ("deps",)
     if found := read_manifest(crate_dir):
         first, crates, folder = found
         graph, todo = {}, [first]
@@ -869,11 +1167,13 @@ def find_graph(crate_dir):
             name = todo.pop(0)
             if name in graph or name not in crates:   # not here: one of Rattle's library, or cargo-rattle says so
                 continue
-            entry, deps = crates[name], crates[name].get("deps", [])
-            if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
-                raise CoupletError(f"couplet: Couplet can't read {folder / 'Rattle.json'}.")
-            graph[name] = (name, (folder / entry.get("path", ".")).resolve(), deps,
-                           {k: v for k, v in entry.items() if k not in ("path", "deps")})
+            entry, needs = crates[name], {}
+            for deps in (entry.get(kind, []) for kind in kinds):
+                if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+                    raise CoupletError(f"couplet: Couplet can't read {folder / 'Rattle.json'}.")
+                needs |= dict.fromkeys(deps)
+            graph[name] = (name, (folder / entry.get("path", ".")).resolve(), list(needs),
+                           {k: v for k, v in entry.items() if k not in ("path", "deps", "test_deps")})
             todo += graph[name][2]
         return list(graph.values())
     if not (crate_dir / "BUILD.bazel").exists():
@@ -888,8 +1188,8 @@ def find_graph(crate_dir):
                 raise CoupletError(f"couplet: two crates are called {name}, and cargo-rattle knows a crate by its name alone.")
             continue
         rule, args = build_target(folder, name) or (None, {})
-        labels = labels_in(args.get("deps", ast.List([]))) if rule and rule != "alias" else None
-        if labels is None:
+        labels = [labels_in(args.get(kind, ast.List([]))) if rule and rule != "alias" else None for kind in kinds]
+        if None in labels:
             raise CoupletError(f"couplet: Couplet can't tell what {name} in {folder} needs.")
         if own := own_label(project, folder / "BUILD.bazel"):
             raise CoupletError(f"couplet: {folder / 'BUILD.bazel'} names {own}, and {project} has a folder of its own there. "
@@ -897,7 +1197,7 @@ def find_graph(crate_dir):
         if odd := sorted(SOURCE_SETTINGS & set(args)):
             raise CoupletError(f"couplet: {name} sets {odd[0]}. cargo-rattle can't do that, so it might not prove the same crate.")
         deps = []
-        for label in labels:
+        for label in sum(labels, []):
             if known := LIBRARY.fullmatch(label):
                 deps.append(known[1])
                 continue
@@ -907,8 +1207,18 @@ def find_graph(crate_dir):
             below = (project / package[2:]).resolve() if package else folder
             deps.append(target or below.name)
             todo.append((below, deps[-1]))
-        graph[name] = (name, folder, deps, {})
+        graph[name] = (name, folder, list(dict.fromkeys(deps)), {})
     return list(graph.values())
+
+
+def graph_to_prove(crate_dir):
+    """read_graph for a copy. cargo-rattle proves the tests of every crate in it and reads only `deps`, so those get the crates that
+    only the tests need, too. If Couplet can't follow one of them, it leaves them out, and cargo-rattle says what's missing. Skim
+    proves no tests."""
+    with contextlib.suppress(CoupletError):
+        if not SKIM:
+            return read_graph(crate_dir, tests=True)
+    return read_graph(crate_dir)
 
 
 KIT_COPIES = set()   # the copies that cargo-rattle builds
@@ -918,7 +1228,7 @@ def copy_parts(folder, place, kept="lib"):
     """What cargo-rattle reads of one crate. It wants one root: a program next to a library is a crate of its own, so it stays out."""
     for part in CRATE_PARTS:
         if (folder / part).is_dir():
-            shutil.copytree(folder / part, place / part)
+            copy_tree(folder / part, place / part)
     for other in {"lib", "main"} - {kept}:
         (place / "src" / f"{other}.rt").unlink(missing_ok=True)
 
@@ -931,7 +1241,7 @@ def write_manifest(copy, crates):
 def kit_copy(crate_dir, copy):
     """A copy with only what cargo-rattle reads, the crates it needs below it, and a Rattle.json for all of them."""
     crates, root = {}, root_file(crate_dir)
-    for k, (name, folder, deps, settings) in enumerate(read_graph(crate_dir)):
+    for k, (name, folder, deps, settings) in enumerate(graph_to_prove(crate_dir)):
         place = "." if k == 0 else f"needs/{name}"
         copy_parts(folder, copy / place, root.stem if k == 0 and root else "lib")
         crates[name] = {**settings, "path": place, "deps": deps}
@@ -1064,7 +1374,7 @@ def bad_link(crate_dir):
     crate = crate_dir.resolve()
     for folder, folders, names in os.walk(crate):
         for path in (Path(folder) / n for n in folders + names):
-            if not path.is_symlink():
+            if not path.is_symlink() or is_lock(path):
                 continue
             real = Path(os.path.realpath(path))
             if not real.exists():
@@ -1119,8 +1429,12 @@ ASKS_WHERE = re.compile(r"\b(?:file|include_str|include_bytes)\b")
 # pieces, so in a crate made with no macro of its own, what comes after the word settles it.
 ASKS_WITHOUT_MACROS = re.compile(r"\binclude_(?:str|bytes)\b|\bfile\b(?=\s*(?:!(?!=)|/|as\b))")
 # Rattle's proof of `#[total]` says that a function gives a result or runs out of memory. These run out of it on purpose, and code
-# does that where no result fits. So with one of them, `#[total]` is no proof that a result exists.
-GIVES_UP = re.compile(r"\b(?:out_of_memory|handle_alloc_error|heap_overflow)\b")
+# does that where no result fits. So with one of them, `#[total]` is no proof that a result exists. Nor is it with a foreign function,
+# like C's `abort`: Rattle takes its word for what it promises. Those stand in a block, and a macro can write one.
+GIVES_UP = re.compile(r"\b(?:out_of_memory|handle_alloc_error|heap_overflow)\b|\bextern\b(?!\s+crate\b|\s*fn\b)")
+# Two functions of the module `std::alloc` do the same if a number gets too big. Most crates that say `alloc` mean the library with `Vec`.
+ALLOCATOR = re.compile(r"\balloc\b(?!\s*::\s*(?:borrow|boxed|collections|fmt|rc|slice|str|string|sync|vec)\b)")
+ITS_SUMS = re.compile(r"\b(?:sum|checked_size)\b")
 # `module_path!()` starts with the crate's name. `compare` gives the old version another one, since both stand in one build.
 SAYS_ITS_NAME = re.compile(r"\bmodule_path\b")
 COMMENT_LINE = re.compile(r'(?m)^[ \t]*//(?:(?!\*/)[^"}\n])*$')   # with a `"`, `}` or `*/`, code could follow on the line
@@ -1201,7 +1515,7 @@ def asked_in(crates, asks_in_macros=ASKS_WHERE, asks_without=None):
     """Which of these crates, as (words for it, folder), may ask where its source is, in words. None if none does. With one pattern of
     its own, a caller gets that one with and without macros."""
     asks_without = asks_without or (ASKS_WITHOUT_MACROS if asks_in_macros is ASKS_WHERE else asks_in_macros)
-    texts = [(shown, path.relative_to(folder), COMMENT_LINE.sub("", text)) for shown, folder in crates
+    texts = [(shown, path.relative_to(folder), COMMENT_LINE.sub("", text)) for shown, folder, _ in crates
              for path, text in source_files(folder).items()]
     asks = asks_in_macros if any("macro_rules" in text for _, _, text in texts) else asks_without
     for shown, path, text in texts:
@@ -1213,17 +1527,24 @@ def asked_in(crates, asks_in_macros=ASKS_WHERE, asks_without=None):
 def asks_where(crate_dir, *asks):
     """Why Couplet's copy might not mean the same as the crate, or None. A macro from another crate can ask too, so
     this reads the crates below as well. Rattle's own library has no such macro. `asks` are other words to look for."""
-    crates = []   # this one and those below, as (words for it, folder)
+    crates = crates_in_build(crate_dir)
+    return crates if isinstance(crates, str) else asked_in(crates, *asks)
+
+
+def crates_in_build(crate_dir):
+    """This crate and the ones it needs, as [(words for it, folder, what its build file sets)], without Rattle's own library. If Couplet
+    can't tell which files those are made of, it says why instead."""
+    crates = []
     if not in_checkout(crate_dir):
         for k, (name, folder, _, _) in enumerate(read_graph(crate_dir)):
             shown = "the crate" if k == 0 else name
-            crates.append((shown, folder))
+            crates.append((shown, folder, {}))
             if why := unfollowed(folder):
                 return f"in {shown}, {why}"
-        others = [path for _, folder in crates if (path := other_file(folder))]
-        if others and any(says_path(folder) for _, folder in crates):   # a macro of one crate could load a file of another
+        others = [path for _, folder, _ in crates if (path := other_file(folder))]
+        if others and any(says_path(folder) for _, folder, _ in crates):   # a macro of one crate could load a file of another
             return f"a macro may load {others[0].name} with #[path], and Couplet can't follow that"
-        return asked_in(crates, *asks)
+        return crates
     queue, seen = [(crate_dir, crate_target(crate_dir), "the crate", None)], set()
     while queue:
         folder, name, shown, other = queue.pop()   # other: a file that a macro from here could load, see `other_file`
@@ -1235,7 +1556,9 @@ def asks_where(crate_dir, *asks):
         if labels is None:
             return f"Couplet can't tell what {shown} is made of, so its copy might not mean the same"
         if found[0] != "alias":
-            crates.append((shown, folder))
+            if name in ("alloc", "core", "std"):
+                return f"{shown} has the name of a crate of Rattle's own, and Couplet would take the one for the other"
+            crates.append((shown, folder, found[1]))
             if why := unfollowed(folder):
                 return f"in {shown}, {why}"
             if other and says_path(folder):
@@ -1249,7 +1572,142 @@ def asks_where(crate_dir, *asks):
                 return f"Couplet can't follow {label}, so its copy might not mean the same"
             below = ROOT / package[2:] if package else folder
             queue.append((below, target or below.name, label, other))
-    return asked_in(crates, *asks)
+    return crates
+
+
+def code_of(crates):
+    """The sources of these crates without comments and strings. None if Couplet can't tell what's a comment in one of them."""
+    try:
+        return [strip_comments(text) for _, folder, _ in crates for text in source_files(folder).values()]
+    except (ValueError, IndexError):
+        return None
+
+
+def may_give_up(crates, texts):
+    """Whether code in one of these crates may end without a result, even if it's total. Rattle doesn't prove a crate whose build file says
+    so, and then its marks are only a claim."""
+    return any({"unproved", "proved", "proves_on_build"} & set(settings) for _, _, settings in crates) or any(map(GIVES_UP.search, texts)) \
+        or any(map(ALLOCATOR.search, texts)) and any(map(ITS_SUMS.search, texts))
+
+
+def bracketed(text, i):
+    """What stands in the bracket at `i`, or all that follows if it never ends."""
+    try:
+        return text[i + 1:matching_close(text, i, text[i], {"(": ")", "[": "]", "{": "}"}[text[i]])]
+    except (ValueError, IndexError):
+        return text[i + 1:]
+
+
+def names_from_macros(texts, used):
+    """The names that a macro may give to a type or a length, so all the words in its calls, because whoever calls it says the name. `used` are
+    the names that the `use` lines of each text bring in."""
+    bodies = [(m[1], bracketed(text, m.start(2))) for text in texts for m in re.finditer(r"\bmacro_rules\s*!\s*(\w+)\s*([(\[{])", text)]
+    writers = {name for name, body in bodies if re.search(r"\b(?:struct|enum|union|type|const)\s+\$", body)}
+    if not writers:
+        return set()
+    calls = lambda: re.compile(rf"(?:\b(?:{'|'.join(sorted(writers))})|\$\w+)\s*!\s*([(\[{{])")   # `$make!(Row)` calls one that it was given
+    while more := ({name for name, body in bodies if calls().search(body)} | {name for lines in used for path, name in lines if path[-1] in writers}) - writers:
+        writers |= more
+    return {word for text in texts for m in calls().finditer(text) for word in re.findall(r"\w+", bracketed(text, m.start(1)))}
+
+
+def what_is_inside(texts):
+    """What may be in a value of each type: {name: LIST, EMPTY, both or neither}. This goes by the names alone, for all the crates that these
+    sources are from. So if two types share a name, both count. One that isn't here could have anything in it, and so could one that may
+    be from Rattle's library."""
+    known = {name: set() for name in {*SUPPORTED, "f32", "f64", "Option", "Result", "Box"}} | {name: {LIST} for name in ("Vec", "String", "str")}
+    no_types = {"pub", "crate", "super", "self", "in", "mut", "const"}
+    defined = re.compile(r"\b(struct|enum|union|type)\s+(\w+)\s*")
+    texts = [re.sub(r"->|=>", "  ", re.sub(r"#\[[^\]]*\]", "", text)) for text in texts]
+    used = []   # the names that the `use` lines of each text bring in: [(path, name)]
+    for text in texts:
+        leaves = [leaf.partition(" as ") for m in re.finditer(r"\buse\b(?!\s*<)([^;]*);", text) for leaf in use_leaves(m[1])]
+        paths = [(path.removeprefix("::").removesuffix("::self").split("::"), name) for path, _, name in leaves]
+        used.append([(path, name or path[-1]) for path, name in paths])
+    by_macro = names_from_macros(texts, used) - known.keys()
+    # Some of the library's types that have to be brought in. They count as known if nothing else here has that name.
+    taken = by_macro | {m[2] for text in texts for m in defined.finditer(text)} | {name for lines in used for path, name in lines if path[-1] != name}
+    vectors = {name for text in texts for name in re.findall(r"\b(?:[iuf]\d+|[iu]size|mask(?:\d+|size))x\d+\b", text)}   # like `u32x8`
+    known |= {name: set() for name in {"Arc", "Rc", "Ipv4Addr", "Ipv6Addr", *vectors} - taken}
+    known |= {name: {LIST} for name in {"VecDeque", "HashMap", "HashSet", "BTreeMap", "BTreeSet"} - taken}
+    known |= {name: {EMPTY} for name in {"PhantomData", "Element"} - taken}   # the second is from `std::algebra`
+    theirs = set()   # the names that lead into Rattle's library
+    leads = lambda path: path[0] in ("alloc", "core", "std") or not theirs.isdisjoint(path)
+    while more := {name for lines in used for path, name in lines if leads(path) and path[-1] not in known} - theirs - {"*"}:
+        theirs |= more
+    starred = any(name == "*" and leads(path) for lines in used for path, name in lines)
+    found, made_of = {name: set(held) for name, held in known.items()}, {name: set() for name in known}
+    lengths = {name: {"?"} for name in theirs | by_macro}
+    for name, value in [pair for text in texts for pair in re.findall(r"\bconst\s+(\w+)\s*:[^=;]*=\s*([^;]*);", text)]:
+        lengths.setdefault(name, set()).add(value.strip())
+    # Whether an array of this length has items for sure. It's a number or a name for one.
+    some = lambda n, seen=(): re.fullmatch(r"[1-9][\d_]*", n) or n in lengths and n not in seen and all(some(v, (*seen, n)) for v in lengths[n])
+
+    def behind(text, i):
+        """What stands behind the name of a type, `{ .. }`, `( .. )`, `;` or `= ..;`, and its parameters. Whoever names the type says what those
+        are, or leaves it at what stands behind their `=`."""
+        given, usual = set(), ""
+        if text[i] == "<":
+            close = matching_close(text, i, "<", ">")
+            parts = split_types(text[i + 1:close])
+            given = {re.match(r"(?:const\s+|level\s+)?([\w']*)", part)[1] for part in parts}
+            usual = "".join(f", {part.partition('=')[2]}" for part in parts if "=" in part)
+            i = re.compile(r"\s*").match(text, close + 1).end()
+        if text[i] in "{(":
+            return without_ghosts(text[i + 1:matching_close(text, i, text[i], "}" if text[i] == "{" else ")")]), given, usual
+        depth, start = 0, i + 1
+        while text[i] != ";" or depth:
+            depth += bracket_delta(text[i])
+            i += 1
+        return text[start:i], given, usual
+
+    for path, name in [line for lines in used for line in lines if line[0][-1] != line[1]]:   # `use shapes::Row as Line;`
+        found.setdefault(name, set())
+        made_of.setdefault(name, set()).add("?" if path[-1] in by_macro else path[-1])
+        lengths.setdefault(name, set()).add(path[-1])
+    for text, lines in zip(texts, used):
+        types = list(defined.finditer(text))
+        here = {m[1] for m in re.finditer(r"\b(?:struct|enum|union|type|mod)\s+(\w+)", text)
+                if text.count("{", 0, m.start()) == text.count("}", 0, m.start())}   # and not inside a module or a function
+        brought = {name for _, name in lines}
+        clear = here | brought | {"crate", "self", "super"}
+        lost = starred and "*" in brought   # then a name that isn't from here can be one of the library's
+
+        def meant(m):
+            """The name that a path ends in, or `?` if that may be a type that isn't here."""
+            *way, name = re.findall(r"\w+", m[0])
+            if way and (way[0] in given or way[0] == "Self" or way[0][0].isupper()):   # like `T::Item`
+                return "?"
+            if name in known or name in no_types | given:
+                return name
+            if name in by_macro or (leads([*way, name]) if way else name in theirs and (name not in here or name in brought)):
+                return "?"
+            return "?" if lost and (*way, name)[0] not in clear else name
+
+        for m in types:
+            held, inside = found.setdefault(m[2], set()), made_of.setdefault(m[2], set())
+            try:
+                body, given, usual = behind(text, m.end())
+            except (ValueError, IndexError):
+                held |= {LIST, EMPTY}
+                continue
+            parts = [re.sub(r"^(?:r#)?\w+|=[^=]*$", "", part) if m[1] == "enum" else part for part in split_types(body)]   # a case's name and number say nothing
+            bare = len(parts) < 2 and not re.search(r"\w", "".join(parts))   # like `struct Full;`
+            whole = re.sub(r"\bpub\s*\([^()]*\)", "", ", ".join(parts) + usual)
+            sizes, body = re.findall(r";\s*([^\[\];]*?)\s*\]", whole), re.sub(r";[^\[\];]*\]", "]", whole)
+            if body.count("[") > len(sizes) or "*" in body:   # behind a pointer, there can be many
+                held.add(LIST)
+            if bare or re.search(r"\(\s*\)|!", body) or ";" in body or not all(n not in given and some(n) for n in sizes):
+                held.add(EMPTY)
+            # Now only the names of types count. Behind the name of a field there is a colon, and behind each but the last of a path two.
+            # No type is called `as`, so `<T as Iterator>::Item` could be anything.
+            body = re.sub(r"(?<!['\w])\w+(?:\s*::\s*\w+)*\b(?!\s*:)", meant, re.sub(r"::\s*<", "<", body))
+            inside |= set(re.findall(r"(?<!')\b[A-Za-z_]\w*\b(?!\s*:)|\?", body)) - no_types - given
+    within = lambda name: found.get(name, {LIST, EMPTY})
+    while more := [(name, new) for name in found for other in made_of[name] if (new := within(other) - found[name])]:
+        for name, new in more:
+            found[name] |= new
+    return found
 
 
 CFG = re.compile(r"#\s*!?\s*\[\s*cfg(?:_attr)?\b")
@@ -1416,7 +1874,7 @@ def only_64_bits(source):
     return any(source[m.start():m.end()] == '#![targets("x86_64-linux")]' for m in re.finditer(r"#!\[[^\]]*\]", text[:head]))
 
 
-def crate_types(sources):
+def crate_types(sources, short):
     """The structs and enums of the whole crate as raw_types gives them, and the names that more than one file defines. Couplet
     looks types up by name, so it leaves out any name that could mean two things."""
     raw, homes, counts, models = {}, {}, {}, set()
@@ -1426,26 +1884,131 @@ def crate_types(sources):
         for name in {name for name, _, kind in defs if kind == "def"}:
             counts[name] = counts.get(name, 0) + 1
         models |= with_model(strip_comments(source))
-        renamed, busy = renamed_types(defs), COUPLET_IS.search(strip_comments(source))
-        for name, found in raw_types(source).items():
+        renamed, busy = renamed_types(defs), COUPLETS_OWN.search(strip_comments(source))
+        for name, found in raw_types(source, short.inside(module)).items():
             homes[name] = (file, module)
             if names.count(name) == 1 and not renamed & type_names_in(found[1]) and not busy:
                 raw[name] = found
     clashes = {name for name, count in counts.items() if count > 1 and name not in SUPPORTED}
-    return {name: found for name, found in raw.items() if name not in clashes | models}, homes, clashes
+    raw = {name: ("hidden", "", found[2]) if name in models else found for name, found in raw.items()}
+    return {name: found for name, found in raw.items() if name not in clashes}, homes, clashes
+
+
+def next_door(crate_dir):
+    """The crates that this one names as its needs, but for Rattle's own library: [(name, folder)]. If Couplet can't tell, there are
+    none here: then something else says why, or their types stay unread."""
+    try:
+        if not in_checkout(crate_dir):
+            first, *rest = find_graph(crate_dir)
+            folders = {name: folder for name, folder, _, _ in rest}
+            return [(name, folders[name]) for name in first[2] if name in folders]
+        _, args = build_target(crate_dir, crate_target(crate_dir)) or (None, {})
+    except (CoupletError, OSError):
+        return []
+    labels = [label.removeprefix("@rattle").partition(":") for label in labels_in(args.get("deps", ast.List([]))) or []]
+    return [(name or package.split("/")[-1], ROOT / package[2:]) for package, _, name in labels
+            if package.startswith("//") and not package.startswith("//library/")]
+
+
+def ways_in(sources):
+    """How another crate reaches the types of this one: {(module, name): path}. Every module on the way is public, or a `pub use` in
+    one that is brings the type out. A `*` only brings the names that the module doesn't have already."""
+    texts, found, seen = {module: strip_comments(source) for _, module, source in sources}, {}, [""]
+    path = lambda *parts: "::".join(part for part in parts if part)
+    types = lambda module: re.findall(r"\bpub\s+(?:struct|enum)\s+(\w+)", texts.get(module, ""))
+    for module in seen:   # it grows on the way
+        seen += [path(module, name) for name in re.findall(r"\bpub\s+mod\s+(\w+)\s*;", texts[module]) if path(module, name) in texts]
+        found |= {(module, name): path(module, name) for name in types(module)}
+    for module in seen:
+        here = tuple(filter(None, module.split("::")))
+        own = {name for name, depth, _ in type_defs(texts[module]) if depth == 0} | set(re.findall(r"\bmod\s+(\w+)", texts[module]))
+        for _, said, public, place, leads, about in sorted(uses_in(texts[module], module=here)):
+            if public and place == here and leads and "in a macro" not in about:
+                (*way, name), again = leads, said.partition(" as ")[2]
+                for known in [one for one in types(path(*way)) if one not in own] if name == "*" else [name] if name in types(path(*way)) else []:
+                    found.setdefault((path(*way), known), path(module, again or known))
+    return found
+
+
+def in_full(ty, full):
+    """A type with the full path of every name in it, so that it means the same in any file."""
+    return re.sub(r"[A-Za-z_]\w*", lambda m: full.get(m[0]) or "::" + BUILT_IN.get(m[0], f"core::primitive::{m[0]}"), ty)
+
+
+def types_next_door(crate_dir, mine):
+    """The types that this crate can take from the crates it needs: {name: (the type as raw_types gives it, crate, name in AnTT, how Rust
+    reaches it, whether it's dim)}. One with a private field is hidden, because no body here can reach that. A proof can, so the names of
+    its fields stay. But no contract sees what's in a `Cell`, or more of a type than its model shows. So if a private field may have such
+    a thing in it, the type is dim: two of them can differ in a way that no contract can say. For the others SHOWN has what Couplet
+    read, and AnTT compares that with the real type. Couplet looks types up by name, so it leaves out a name that is one of `mine` too
+    or that two of the crates define, and every type made of such a one."""
+    found, made_of, twice, seen = {}, {}, set(mine), set()
+    SHOWN.clear()
+    NAMED.clear()
+    GIVEN.clear()
+    for crate, folder in next_door(crate_dir):
+        try:
+            root = None if unfollowed(folder) else root_file(folder)
+            if not root or root.stem != "lib":   # a program has no types for others
+                continue
+            sources = [(file, module, file.read_text()) for file, module in module_files(folder, root)]
+            (raw, homes, clashes), ways = crate_types(sources, Names(folder, sources)), ways_in(sources)
+        except (CoupletError, ValueError, IndexError, OSError):   # whatever stops Couplet there, these types stay unread
+            continue
+        cases, shut = set().union(*(case_names(source) for _, _, source in sources)), re.compile(r"(?!pub\b(?!\s*\(\s*(?:crate|self|super|in)\b))")
+        parts = {name: [PLAIN_ATTRIBUTES.sub("", part, count=1) if part.startswith("#") else part for part in split_types(body)] for name, (_, body, _) in raw.items()}
+        called = {name: f"{module.replace('::', '-')}-{name}" if module else name + "-Type" * (name in cases) for name, (_, module) in homes.items()}
+        full = {name: f"::{crate}::{ways[module, name]}" for name, (_, module) in homes.items() if (module, name) in ways}
+        NAMED.update({(crate, name): (called[name], way) for name, way in full.items()})
+        twice |= clashes | homes.keys() & seen   # also one that Couplet can't read there
+        seen |= homes.keys()
+        structs, enums = read_structs("", raw)
+        alone = {*structs, *enums}   # one that needs a third crate isn't readable here
+        dim = {name for name, (kind, _, _) in raw.items() if kind == "hidden" or name not in alone or name not in full}
+        while more := {name for name, (_, body, _) in raw.items() if name not in dim and type_names_in(body) & dim}:
+            dim |= more
+        for name in raw.keys() - dim:
+            inside = [[ty for _, ty in fields] for _, fields in ([("", structs[name])] if name in structs else enums[name])]
+            marks = ["" if shut.match(part) else "pub " for part in parts[name]] if name in structs else itertools.repeat("")   # AnTT lists the `pub` fields first
+            SHOWN[crate, name] = (called[name], name in enums, [[mark + in_full(ty, full) for mark, ty in zip(marks, types)] for types in inside],
+                                  type_names_in(str(inside)) & homes.keys())
+        GIVEN.update({key: [("std", "string-String-read-Hidden")] for key in SHOWN if any(BUILT_IN["String"] in str(SHOWN[held][2]) for held in held_next_door(key))})
+        for name, (kind, body, drops) in raw.items():
+            if kind.startswith("struct") and any(shut.match(part) for part in parts[name]):
+                names = [re.sub(r"^pub\s*(?:\([^)]*\))?\s*", "", part).partition(":")[0].strip() for part in parts[name]]
+                kind, body = "hidden", " ".join(f"field-{n}" if kind.startswith("struct(") else said for n, said in enumerate(names))
+            if (kind == "hidden" or name in alone) and name in full:
+                found[name] = (kind, body, drops), crate, called[name], full[name], kind == "hidden" and body != "" and name in dim
+                made_of[name] = {(crate, other) for other in type_names_in(body) & set(homes)} if kind != "hidden" else set()
+    while True:
+        kept = {(known[1], name) for name, known in found.items() if name not in twice}
+        lost = {name for name in found if name in twice or not made_of[name] <= kept}
+        if not lost:
+            return found
+        found = {name: known for name, known in found.items() if name not in lost}
 
 
 def read_crate(crate_dir, root, private=False, bare=False):
     """Read the functions in the crate's module files."""
     sources = [(rt.relative_to(crate_dir / "src"), module, rt.read_text()) for rt, module in module_files(crate_dir, root)]
-    raw, homes, clashes = crate_types(sources)
+    short = Names(crate_dir, sources)
+    raw, homes, clashes = crate_types(sources, short)
     HOMES.clear()
     HOMES.update(homes)
+    WAYS.clear()
+    WAYS.update({name: f"crate::{way}" for (module, name), way in ways_in(sources).items() if homes.get(name, ("", None))[1] == module})
+    mine = {name for _, _, source in sources for name, _, kind in type_defs(source) if kind == "def"}
+    near = types_next_door(crate_dir, mine)
+    NEXT_DOOR.clear()
+    NEXT_DOOR.update({name: (crate, way) for name, (_, crate, _, way, _) in near.items()})
+    DIM.clear()
+    DIM.update(name for name, known in near.items() if known[4])
+    near_raw = {name: known[0] for name, known in near.items()}
     functions, usize_bits = [], 64 if only_64_bits(root.read_text()) else 32
     test_only = any(differs_in_tests(source) for _, _, source in sources)
     for file, module, source in sources:
-        others = {name: found for name, found in raw.items() if homes[name][0] != file}
-        for f in read_functions(source, private, others, bare):   # this sets STRUCTS to the types this file can name
+        others = near_raw | {name: found for name, found in raw.items() if homes[name][0] != file or found[0] == "hidden"}
+        for f in read_functions(source, private, others, bare, short.inside(module)):   # this sets STRUCTS to the types this file can name
             f.file = file
             f.module = module
             f.usize_bits = usize_bits
@@ -1458,21 +2021,28 @@ def read_crate(crate_dir, root, private=False, bare=False):
             f.skip = f.skip or "the crate uses cfg on more than a module, so its real build may have other functions"
         if not f.skip and clashes & f.used_types:
             f.skip = "uses a struct whose name two of the crate's files define"
-    structs, enums = read_structs("", raw)
+    structs, enums = read_structs("", near_raw | raw)   # and this to those of the whole crate
     STRUCTS.clear()
     STRUCTS.update(structs)
     ENUMS.clear()
     ENUMS.update(enums)
-    # `crate_types` left out every type with a model. The file that defines one can't tell if the model is in another file.
     for f in functions:
         if not f.skip and set(f.used_structs) - own_types():
-            f.skip = "uses a type that has its model in another file"
+            f.skip = "uses a type that Couplet can't tell apart from another one"
+        if not f.skip and (deep := next((p for t in f.types for p in parts_of(t) if Ty(p).item and hides(Ty(p).item)), None)):
+            f.skip = f"a {deep} is a list of something that hides its insides"   # nobody knows how much room an item takes
     # Rattle's rules: a submodule's type is `shapes-Shape`, and one of the root that shares its name with an enum case `Name-Type`.
     cases = set().union(*(case_names(source) for _, _, source in sources))
     STRUCT_NAMES.clear()
+    CASES.clear()
     for name in own_types():
-        module = homes[name][1].replace("::", "-")
-        STRUCT_NAMES[name] = f"{module}-{name}" if module else name + "-Type" * (name in cases)
+        module = homes[name][1].replace("::", "-") if name in homes else ""
+        STRUCT_NAMES[name] = near[name][2] if name in near else f"{module}-{name}" if module else name + "-Type" * (name in cases)
+        # What a contract sees of it. A type that holds one with a model of the same crate is different there, too.
+        if name in HIDDEN or any(HIDDEN.get(t) == [] and NEXT_DOOR.get(t, " ")[0] == NEXT_DOOR.get(name, " ")[0] for t in parts_of(name)):
+            if name in ENUMS:
+                CASES[name] = STRUCT_NAMES[name]
+            STRUCT_NAMES[name] = STRUCT_NAMES[name].removesuffix("-Type") + "-Value"
     return functions
 
 
@@ -1508,7 +2078,7 @@ def make_copy(crate_dir, tag=""):
     if copy.exists():
         shutil.rmtree(copy)
     if in_checkout(crate_dir):
-        shutil.copytree(crate_dir, copy)
+        copy_tree(crate_dir, copy)
     else:
         kit_copy(crate_dir, copy)
     lib = copy / "proofs" / "Lib.antt"
@@ -1547,9 +2117,9 @@ def run_group(command, timeout, **more):
     return subprocess.CompletedProcess(command, run.returncode, out, err)
 
 
-def build(copy, target, timeout=CRATE_LIMIT):
+def build(copy, target, timeout=None):
     """Prove the copy, with Bazel or with cargo-rattle. Both print AnTT's errors the same way."""
-    start = time.time()
+    start, timeout = time.time(), CRATE_LIMIT if timeout is None else timeout
     try:
         if SKIM:
             run = SKIM.ask(copy, max(timeout, 1))
@@ -1615,6 +2185,20 @@ def part_imports(parts):
     return lines
 
 
+def own_imports(crate, parts, near=True, name=lambda name: name):
+    """The lines that bring in the structs and enums among these types: the crate's own, and with `near` the ones from next door."""
+    homes = {}
+    for rust in {t for t in parts if t in STRUCTS or t in ENUMS}:
+        if near or rust not in NEXT_DOOR:
+            home = NEXT_DOOR.get(rust, (crate,))[0]
+            homes.setdefault((home, "contracts" if Ty(rust).antt.endswith("-Value") else "types"), set()).add(Ty(rust).antt)
+            if rust in CASES:
+                homes.setdefault((home, "types"), set()).add(CASES[rust])
+            if rust in GHOSTS and not SKIM:
+                homes.setdefault((home, "contracts"), set()).add(Ty(rust).claim)
+    return [f"from Rattle.{home}.{place} use {', '.join(name(n) for n in sorted(names))}" for (home, place), names in sorted(homes.items())]
+
+
 class Lemmas:
     """Builds Couplet.antt and remembers which lines belong to which lemma. AnTT gives its errors by line, so
     that is how Couplet knows which lemma failed."""
@@ -1628,8 +2212,7 @@ class Lemmas:
             if names:
                 contracts += f"from Rattle.{crate}.{module} use {', '.join(names)}\n"
         parts = {p for f in functions for t in f.types for p in parts_of(t)}
-        used = sorted({Ty(t).antt for t in parts if t in STRUCTS or t in ENUMS})
-        types = f"from Rattle.{crate}.types use {', '.join(used)}\n" if used else ""
+        types = "".join(line + "\n" for line in own_imports(crate, parts))
         types += "".join(line + "\n" for line in part_imports(parts) if "◌*◌" not in line or not any("◌*◌" in i for i in imports))
         types += "from RattleGenerated.Prelude use Option, None, Some, Result, Ok, Err, ⊤\n"
         self.text = HEADER.format(contracts=contracts, types=types) + "".join(i + "\n" for i in imports)
@@ -1670,6 +2253,44 @@ def list_literal(value):
     return " ∷ ".join([str(byte) for byte in value] + ["[]"])
 
 
+class Long:
+    """A list that's too long to write down: the same item over and over, like `[0; 1000]` in Rust. A contract can have a limit that no
+    shorter list goes over, like the 2^38 bytes that a cipher takes."""
+    def __init__(self, item, count):
+        self.item, self.count = item, count   # no `len`, because `list` would make room for all of them
+
+    def __iter__(self):   # one look at the item says it all
+        return iter([self.item])
+
+    def __eq__(self, other):
+        return isinstance(other, Long) and (self.item, self.count) == (other.item, other.count)
+
+    __hash__ = None
+
+
+def size(value):
+    """How many items a list has."""
+    return value.count if isinstance(value, Long) else len(value)
+
+
+def begins(value, start):
+    """Whether a list starts with these items."""
+    if isinstance(value, Long):
+        return size(start) <= value.count and all(v == value.item for v in start)
+    return not isinstance(start, Long) and value[:len(start)] == start
+
+
+def holds_long(value):
+    return isinstance(value, Long) or isinstance(value, (dict, list)) and any(map(holds_long, value.values() if isinstance(value, dict) else value))
+
+
+def biggest(value):
+    """The biggest number in a value, or how long its longest list is, if that's more."""
+    if isinstance(value, (dict, list, Long)):
+        return max([0 if isinstance(value, dict) else size(value), *map(biggest, value.values() if isinstance(value, dict) else value)])
+    return value if isinstance(value, int) else 0
+
+
 class Ty:
     """How a Rust type looks to AnTT. A number is ℕ below 2^bits and bool is Bool. The rest is made of others: `fields` for a
     struct or a tuple, `variants` for an Option, a Result or an own enum, `item` for a slice, an array or a Vec."""
@@ -1686,11 +2307,12 @@ class Ty:
         inside = rust[rust.find("<") + 1:-1]
         if rust in SIGNED:
             self.antt, self.variants = "ℤ", [(case, case, [("field-0", "<" + rust)]) for case in ("pos", "negsuc")]
-        elif rust in STRUCTS:
+        elif rust in STRUCTS:   # a hidden one has no parts at all, only its name
             self.fields, self.antt = STRUCTS[rust], STRUCT_NAMES.get(rust, rust)
+            self.claim = f"{re.sub('-(Type|Value)$', '', self.antt)}-invariant" if rust in GHOSTS else None   # what its ghost fields say
         elif rust in ENUMS:
             self.antt = STRUCT_NAMES.get(rust, rust)
-            self.before = self.antt + "."   # `Shape.Dot`, since two enums can each have a `Dot`
+            self.before = CASES.get(rust, self.antt) + "."   # `Shape.Dot`, since two enums can each have a `Dot`
             self.variants = [(v, f"{rust}::{v}", fields) for v, fields in ENUMS[rust]]
         elif rust == "()":
             self.fields, self.antt = [], "⊤"
@@ -1706,8 +2328,8 @@ class Ty:
             self.variants = [("Ok", "Ok", [("field-0", ok)]), ("Err", "Err", [("field-0", err)])]
         elif rust.startswith("Vec<") or rust.startswith("[") or self.wrapped or rust in TEXTS:
             # Not every list of bytes is a text. Below 128 each one is, so Couplet only makes texts of those.
-            self.item = "<i8" if rust in TEXTS else inside if rust.startswith("Vec<") else rust.strip("&")[1:-1].split(";")[0]
-            if rust.startswith("[") and ";" in rust:
+            self.item = "<i8" if rust in TEXTS else inside if rust.startswith("Vec<") else rust.removeprefix("&")[1:-1]
+            if rust.startswith("[") and not is_open_list(rust):
                 self.item, _, n = rust[1:-1].rpartition(";")
                 self.length = int(n)
             # A number in a list is just ℕ here. Prove it for every list, and every real one comes along.
@@ -1720,8 +2342,9 @@ class Ty:
         return self.rust.startswith("(") and self.rust != "()"
 
     def flat(self):
-        """A number, or a struct of numbers: what omega can take apart by itself. A char isn't, because of the gap in its numbers."""
-        return all(Ty(t).bound and t != "char" for t in ([t for _, t in self.fields] if self.fields else [self.rust]))
+        """A number, or a struct of numbers: what omega can take apart by itself. A char isn't, because of the gap in its numbers. And a
+        ghost field can say anything."""
+        return self.rust not in GHOSTS and all(Ty(t).bound and t != "char" for t in ([t for _, t in self.fields] if self.fields else [self.rust]))
 
     def ranges(self, name, usize=2 ** 64, depth=0, room=None, given=False):
         """The facts that every real value of this type meets: a bound for each number, and the length of an array. With `room`,
@@ -1729,7 +2352,7 @@ class Ty:
         for a text. Not every list of bytes is one, and AnTT isn't told which ones are. So the facts hold for some texts, the ones
         with bytes below 128, or with `given` for every text and more."""
         if self.fields is not None:
-            return [r for f, t in self.fields for r in Ty(t).ranges(f"{name}.{f}", usize, depth, room, given)]
+            return self.claims(name) + [r for f, t in self.fields for r in Ty(t).ranges(f"{name}.{f}", usize, depth, room, given)]
         if self.variants:
             arms, any_facts = [], False
             for ctor, _, fields in self.variants:
@@ -1752,15 +2375,20 @@ class Ty:
             return [f"{'2 * ' * (self.sized - 1)}{name} < {usize}"]
         return [f"{name} < {self.bound}"] if self.bound else []
 
+    def claims(self, name):
+        """What the ghost fields say about this value, if there are any. Every value of the type meets it. `skim` asks from next door,
+        and there Rattle doesn't tell."""
+        return [f"{self.claim} {{0}} {name}"] if self.rust in GHOSTS and not SKIM else []
+
     def real_ranges(self, value, usize_bits=32):
         """For a literal: a usize value must fit 32 bits too, unless the crate is only for 64."""
         if self.fields is not None:
-            return [r for f, t in self.fields for r in Ty(t).real_ranges(value[f], usize_bits)]
+            return self.claims(f"({self.literal(value)})") + [r for f, t in self.fields for r in Ty(t).real_ranges(value[f], usize_bits)]
         if self.variants:
             return [r for (_, t), v in zip(self.payload(value), value[1:]) for r in Ty(t).real_ranges(v, usize_bits)]
         if self.item:
             facts = [r for v in value for r in Ty(self.item).real_ranges(v, usize_bits)]
-            return list(dict.fromkeys(facts)) + [f"{2 * len(value)} < {2 ** 32}"]
+            return list(dict.fromkeys(facts)) + [f"{2 * size(value)} < {2 ** (usize_bits if isinstance(value, Long) else 32)}"]
         if self.rust == "char":
             return [f"{value} < 55296"] if value < 55296 else [f"57343 < {value}", f"{value} < {self.bound}"]
         return [f"{value} < {2 ** usize_bits // self.sized if self.sized else self.bound}"] if self.bound else []
@@ -1769,6 +2397,8 @@ class Ty:
         return next(fields for ctor, _, fields in self.variants if ctor == value[0])
 
     def samples(self, limit=9):
+        if is_hidden(self.rust):
+            return []
         if self.rust == SLICE:
             return [[], [0], [1], [255], [0, 1], [1, 0], [0, 0, 0], [0] * 8, [0] * 16, [0] * 32]
         if self.fields is not None:
@@ -1818,37 +2448,48 @@ class Ty:
             return "(" + ", ".join(Ty(t).literal(value[f]) for f, t in self.fields) + ")"
         if self.rust == "()":
             return "tt"
-        if self.fields:
-            return "record { " + "; ".join(f"{f} = {Ty(t).literal(value[f])}" for f, t in self.fields) + " }"
+        if self.fields is not None:
+            return f"record {{ {'; '.join(f'{f} = {Ty(t).literal(value[f])}' for f, t in self.fields)} }}" if self.fields else "record {}"
         if self.variants:
             return " ".join([self.before + value[0]] + [f"({Ty(t).literal(v)})" for (_, t), v in zip(self.payload(value), value[1:])])
         if self.item:
-            now = list_literal([f"({Ty(self.item).literal(v)})" if type(v) is not int else v for v in value])
+            items = [f"({Ty(self.item).literal(v)})" if type(v) is not int else v for v in value]
+            now = f"replicate {{A = {Ty(self.item).antt}}} {value.count} {items[0]}" if isinstance(value, Long) else list_literal(items)
             return "record { now = " + now + " }" if self.wrapped else now
         return str(value)
 
     def rust_literal(self, value, vec=None):
-        """The value in Rust. `vec` is what goes around the items of a Vec."""
-        vec = vec or BUILT_IN["Vec"].removesuffix("Vec") + "from_array({})"
+        """The value in Rust. `vec` is what goes around the items of a Vec. If it's a list, the value comes as a pattern instead, one
+        that looks through references by itself. It can't look into a Vec or a text. So each of those gets a name there, and the list
+        gets the name with what has to be in it."""
+        vec = BUILT_IN["Vec"].removesuffix("Vec") + "from_array({})" if vec is None else vec
+        pattern = isinstance(vec, list)
+        if pattern and (self.rust.startswith("Vec<") or self.rust in TEXTS or isinstance(value, Long)):
+            vec.append((f"{vec.start}{len(vec)}", self.rust, value))
+            return vec[-1][0]
+        if is_hidden(self.rust):
+            return f"any {self.rust}"   # only for a person to read
         if self.rust in SIGNED:
             return str(value[1] if value[0] == "pos" else -value[1] - 1)
         if self.rust in TEXTS or self.rust == "char":
             quote = "'" if self.rust == "char" else '"'
             text = "".join(rf"\u{{{ord(c):x}}}" if not c.isprintable() else "\\" + c if c in ("\\", quote) else c
                            for c in map(chr, value if self.item else [value]))
+            if isinstance(value, Long):
+                return f"{'&' * self.wrapped}{quote}{text}{quote}.repeat({value.count})"   # only for a person to read
             return f"{BUILT_IN['String']}::from({quote}{text}{quote})" if self.rust == "String" and "vec!" not in vec else f"{quote}{text}{quote}"
         if self.is_tuple:
             return "(" + ", ".join(Ty(t).rust_literal(value[f], vec) for f, t in self.fields) + "," * (len(self.fields) == 1) + ")"
         if self.rust == "()":
             return "()"
-        if self.fields:
-            return self.rust + self.rust_fields(self.fields, [value[f] for f, _ in self.fields], vec)
+        if self.fields is not None:
+            return self.rust + (self.rust_fields(self.fields, [value[f] for f, _ in self.fields], vec) or " {}")   # `Full {}` is right for `struct Full;` too
         if self.variants:
             name = next(r for ctor, r, _ in self.variants if ctor == value[0])
             return name + self.rust_fields(self.payload(value), value[1:], vec)
         if self.item:
-            items = "[" + ", ".join(Ty(self.item).rust_literal(v, vec) for v in value) + "]"
-            return vec.format(items) if self.rust.startswith("Vec<") else ("&" if self.wrapped else "") + items
+            items = "[" + ", ".join(Ty(self.item).rust_literal(v, vec) for v in value) + f"; {size(value)}" * isinstance(value, Long) + "]"
+            return vec.format(items) if self.rust.startswith("Vec<") else ("&" if self.wrapped and not pattern else "") + items
         return str(value)
 
     @staticmethod
@@ -1862,6 +2503,8 @@ class Ty:
 
     def same(self, r, s):
         """Uniqueness: two values are the same, field by field for a struct or a tuple."""
+        if HIDDEN.get(self.rust):
+            return [(f"{r}.{f} ≡ {s}.{f}", None) for f in HIDDEN[self.rust]]
         if self.fields:
             return [part for f, t in self.fields for part in Ty(t).same(f"{r}.{f}", f"{s}.{f}")]
         now = ".now" if self.wrapped else ""
@@ -1892,6 +2535,15 @@ def ctx(f):
     """A level-generic function's contract takes its levels too: give each one 𝓁, and let AnTT work out
     the level of `ct` (with `where l >= 1` it is 1 ⊔ 𝓁)."""
     return "(ct : Trivial {_}) (cc : ThisCall)" if f.level_generic else "(ct : Trivial {𝓁}) (cc : ThisCall)"
+
+
+def ctx_at(f):
+    """The same for a lemma about one input. It can't write down a hidden one, so it's about every value that one can have."""
+    return ctx(f) + "".join(f" (in_{p} : {Ty(t).antt})" for p, t in f.params if is_hidden(t))
+
+
+def given_at(f):
+    return " ".join(["ct cc", *(f"in_{p}" for p, t in f.params if is_hidden(t))])
 
 
 def level_args(f):
@@ -2009,8 +2661,9 @@ def type_check_line(ty, n=0):
     if ty == "char":
         return "fn couplet_is_char() -> char { 'a' }"
     if ty in TEXTS:
-        return 'fn couplet_is_str() -> &\'static str { "" }' if ty == "&str" else f"fn couplet_is_String(v: String) -> {BUILT_IN[ty]} {{ v }}"
-    head = f"fn couplet_is_{re.sub('[^A-Za-z0-9_]', '_', ty)}_{n}(v: {ty}) -> "
+        return 'fn couplet_is_str() -> &\'static str { "" }' if ty == "&str" else f"fn couplet_is_String(v: String) -> ::{BUILT_IN[ty]} {{ v }}"
+    # The path that Couplet uses in other files has to lead here, too. A `pub use` can give the name of one type to another.
+    head = f"fn couplet_is_{re.sub('[^A-Za-z0-9_]', '_', ty)}_{n}(v: {way_to(ty) if ty in HOMES else ty}) -> "
     def rebuilt(name, fields):
         """The pattern that takes a value apart, and the block that names each part's type and puts it back."""
         names = [f"p{i}" for i in range(len(fields))]
@@ -2019,14 +2672,24 @@ def type_check_line(ty, n=0):
         else:
             pattern = whole = name + (" { " + ", ".join(f"{f}: {p}" for (f, _), p in zip(fields, names)) + " }" if fields else "")
         return pattern, "{ " + " ".join(f"let {p}: {t} = {p};" for p, (_, t) in zip(names, fields)) + f" {whole} }}"
+    if HIDDEN.get(ty) == []:   # Rattle calls `couplet_has_model` only with a type that has one
+        return head + f"{ty} {{ return v; let _f: fn() = couplet_has_model::<{ty}>; }}"
+    if is_hidden(ty):
+        return head + f"{ty} {{ v }}"
+    if ty in GHOSTS:   # to build one takes a proof of what its ghost field says, so this only takes one apart
+        pattern, _ = rebuilt(ty + " {}" * (not STRUCTS[ty]), STRUCTS[ty])
+        types, names = (f"({''.join(part + ', ' for part in parts)})" for parts in ([t for _, t in STRUCTS[ty]], [f"p{i}" for i in range(len(STRUCTS[ty]))]))
+        return head + f"{types} {{ let {pattern} = v; {names} }}"
     if ty in STRUCTS:
-        pattern, block = rebuilt(ty, STRUCTS[ty])
+        pattern, block = rebuilt(ty + " {}" * (not STRUCTS[ty]), STRUCTS[ty])
         return head + f"{ty} {{ let {pattern} = v; {block} }}"
     if ty in ENUMS:
         arms = ", ".join("{} => {}".format(*rebuilt(f"{ty}::{v}", fields)) for v, fields in ENUMS[ty])
         return head + f"{ty} {{ match v {{ {arms} }} }}"
-    full = re.sub(r"\b(Option|Result|Vec)<", lambda m: BUILT_IN[m[1]] + "<", ty)
-    return (head + full + " { v }").replace("&", "&'static ")   # with two of them, as in `Result<&str, &str>`, Rust wants to know which is which
+    # Nothing can hold an open list by itself, so it comes behind a `&`. And one lifetime will do for every `&`.
+    held = ("&" * is_open_list(ty) + ty).replace("&", "&'a ")
+    full = re.sub(r"\b(Option|Result|Vec)<", lambda m: f"::{BUILT_IN[m[1]]}<", held)
+    return head.partition("(")[0] + "<'a>" * ("&" in held) + f"(v: {held}) -> {full} {{ v }}"
 
 
 def signature_line(f, n):
@@ -2042,13 +2705,116 @@ def signature_line(f, n):
     if f.lifetimes or "self" in f.refs and "&" in result:   # a method can leave them out where this line can't
         # One lifetime for all of them will do: any function with more fits that too.
         lifetime, whole = "<'a>", whole.replace("&", "&'a ")
-    return f"fn couplet_is_fn_{n}{lifetime}() -> u8 {{ return 0u8; let _f: {whole} = {name}; }}"
+    return f"fn couplet_is_fn_{n}{lifetime}() -> u8 {{ return 0u8; let _f: {whole} = self::{name}; }}"
 
 
-def write_type_checks(copy, checked, orig_texts):
+def held_next_door(key):
+    """A type from next door and every type of its own crate in it, as keys of SHOWN."""
+    found = [key]
+    for crate, name in found:   # it grows on the way
+        found += [(crate, other) for other in sorted(SHOWN[crate, name][3]) if (crate, other) not in found]
+    return found
+
+
+def to_show(f):
+    """What AnTT has to confirm before Couplet trusts what it read in the hidden types that this function gives back. No line of Rust
+    here can look into those, and one with a `Cell` in it, say, could hold two answers that no contract tells apart."""
+    return [key for t in parts_of(f.ret) if HIDDEN.get(t) and t not in DIM for key in held_next_door((NEXT_DOOR[t][0], t))]
+
+
+def go_dim(keys):
+    """AnTT didn't confirm these. So nobody knows what's in them, or in the types that hold one."""
+    DIM.update([t for t in HIDDEN if HIDDEN[t] and t not in DIM and not set(keys).isdisjoint(held_next_door((NEXT_DOOR[t][0], t)))])
+
+
+def shows_line(n, key):
+    """A private Rust type with the fields or cases that Couplet read in this one from next door."""
+    _, is_enum, cases, _ = SHOWN[key]
+    cases = [f"({', '.join(types)})" * bool(types) for types in cases]
+    return f"enum CoupletShows{n} {{ {', '.join(f'V{k}{case}' for k, case in enumerate(cases))} }}" if is_enum else f"struct CoupletShows{n}{cases[0]};"
+
+
+def to_ask(f, insides=True):
+    """All that AnTT has to confirm about the types from next door in this function: ("shows", key) for what's inside them, and ("named", key)
+    for which type it is, since a path can lead to another one than Couplet thinks. A hidden type that only comes in doesn't count: then
+    a verdict is about all its values. For a method there's ("block", (file, name)) too: whether Rattle calls its `impl` block that. It
+    numbers the blocks with one name, and a macro in one can change the order."""
+    hidden = to_show(f) if insides else []
+    others = [(NEXT_DOOR[t][0], t) for ty in f.types for t in parts_of(ty) if t in NEXT_DOOR and t not in HIDDEN]
+    return [("shows", key) for key in hidden] + [("named", key) for key in dict.fromkeys(others + hidden)] + [("block", (f.file, f.block))] * bool(f.block)
+
+
+def ask_line(n, ask):
+    """The Rust type that this question is about. It's private, unless the question comes from a crate next door."""
+    return shows_line(n, ask[1]) if ask[0] == "shows" else "pub " * bool(SKIM) + f"struct CoupletHolds{n}({NAMED[ask[1]][1]});"
+
+
+def ask_imports(n, ask, crate, prefix):
+    """The lines that its lemma needs. `prefix` is the one of the module that `ask_line` stands in."""
+    kind, key = ask
+    if kind == "block":   # the name of the function that `write_type_checks` puts into this block
+        return [f"from Rattle.{crate}.{'' if SKIM else 'crate.'}contracts use {prefix}{key[1]}-couplet_block_{n}-ensures"]
+    if kind == "shows":
+        return shows_imports(n, key, crate, prefix)
+    return [f"from Rattle.{crate}.contracts use {prefix}CoupletHolds{n}-variants as couplet-holds-{n}",
+            f"from Rattle.{key[0]}.types use {NAMED[key][0].removesuffix('-Type')}-name as couplet-name-{n}",
+            "from RattleGenerated.Prelude use [] as couplet-nil, ◌∷◌ as couplet-cons", *given_imports(key)]
+
+
+def ask_lemma(n, ask):
+    """The lemma itself. For ("named", key), AnTT lists the fields of `ask_line`'s type, each by the name of its type. No two types have the
+    same one, because there's a number in it."""
+    kind, key = ask
+    if kind == "shows":
+        return shows_lemma(n, key)
+    return (f"pub couplet-named-{n} {{𝓁}} : {given_to(key)}couplet-holds-{n} {{𝓁}} ≡ (λ a b c. couplet-cons (couplet-cons couplet-name-{n} couplet-nil) couplet-nil)\n"
+            f"couplet-named-{n} = refl")
+
+
+def given_to(key):
+    """The start of a lemma about this type: what AnTT wants to be given before it looks into it."""
+    return "".join(f"⦃h{k} : couplet-given-{crate}-{name} {{𝓁}}⦄ → " for k, (crate, name) in enumerate(GIVEN.get(key, ())))
+
+
+def given_imports(key):
+    return [f"from Rattle.{crate}.contracts use {name} as couplet-given-{crate}-{name}" for crate, name in GIVEN.get(key, ())]
+
+
+def wants_more(output, lemmas):
+    """What else AnTT wants to be given for a lemma about a type's name: {key: (crate, name)}. It says which line would import that, or what
+    this file calls it."""
+    found = {}
+    for path, line, block in errors_by_line(output, "Couplet.antt"):
+        ask = lemmas.key_at(line) if path.endswith("Couplet.antt") else None
+        if ask and ask[0] == "named" and (m := re.search(r"of type `couplet-given-(\w+)-([\w-]+-read-Hidden)\b", block) or
+                                          re.search(r"\badd: from Rattle\.(\w+)\.contracts use ([\w-]+-read-Hidden)\b", block)):
+            if m.groups() not in GIVEN.get(ask[1], ()):
+                found[ask[1]] = m.groups()
+    return found
+
+
+def shows_imports(n, key, crate, prefix):
+    """The lines that `shows_lemma` needs. `prefix` is the one of the module that `shows_line` stands in."""
+    (home, _), antt = key, SHOWN[key][0]
+    plain = antt.removesuffix("-Type")
+    return [f"from Rattle.{home}.contracts use {plain}-variants as couplet-variants-{n}, {plain}-Value as couplet-value-{n}",
+            f"from Rattle.{home}.types use {antt} as couplet-type-{n}",
+            f"from Rattle.{crate}.contracts use {prefix}CoupletShows{n}-variants as couplet-shown-{n}",
+            *given_imports(key)]
+
+
+def shows_lemma(n, key):
+    """AnTT confirms two things about a type from next door: a contract sees its fields and no model, and the types of those are the ones
+    that `shows_line` has."""
+    return (f"pub couplet-plain-{n} : couplet-value-{n} ≡ couplet-type-{n}\ncouplet-plain-{n} = refl\n"
+            f"pub couplet-shows-{n} {{𝓁}} : {given_to(key)}couplet-variants-{n} {{𝓁}} ≡ couplet-shown-{n} {{𝓁}}\ncouplet-shows-{n} = refl")
+
+
+def write_type_checks(copy, checked, orig_texts, asks=lambda f: ()):
     """Couplet reads types from text, and text can fool it. So each checked source file in the copy gets a few
-    small functions at its end, and Rattle accepts them only if Couplet read the types right."""
-    by_file = {}
+    small functions at its end, and Rattle accepts them only if Couplet read the types right. What `asks` gives for a function
+    adds the types for those lemmas, each in the file of the first function that needs it."""
+    by_file, to_prove = {}, {ask: f.file for f in reversed(checked) for ask in asks(f)}
     for f in checked:
         if f.file is None:
             continue
@@ -2064,34 +2830,56 @@ def write_type_checks(copy, checked, orig_texts):
         if rel not in orig_texts:
             orig_texts[rel] = path.read_text()
         orig = orig_texts[rel]
-        if rel not in by_file or not by_file[rel]["types"]:
+        if rel not in by_file or not (by_file[rel]["types"] or by_file[rel]["functions"]):
             path.write_text(orig)
             continue
         types = sorted(by_file[rel]["types"], key=lambda ty: (ty not in SUPPORTED, ty))
         # Couplet's checks go at the very end, after a blank line. Nothing above moves, so the line numbers in
         # Rattle's errors still point at the right check.
+        mine = {ask: n for n, (ask, file) in enumerate(to_prove.items()) if file == rel}
+        ends = {f.block_end: n for f in by_file[rel]["functions"] for ask, n in mine.items() if ask == ("block", (rel, f.block))}
+        for end in sorted(ends, reverse=True):
+            orig = f"{orig[:end]} {'pub ' * bool(SKIM)}fn couplet_block_{ends[end]}() {{}} {orig[end:]}"
         head = orig + ("\n" if orig.endswith("\n") else "\n\n")
         base = head.count("\n") + 1
         lines = {base + idx: ty for idx, ty in enumerate(types)}
         appended = [type_check_line(ty, n) for n, ty in enumerate(types)]
-        first = re.match(r"fn (\w+)", appended[0])[1]
         for n, f in enumerate(by_file[rel]["functions"]):
             lines[base + len(appended)] = f
             appended.append(signature_line(f, n))
-        path.write_text(head + "\n".join(seen_from(rel, line) for line in appended) + "\n")
+        first = re.match(r"fn (\w+)", appended[0])[1]
+        appended = [seen_from(rel, line) for line in appended]
+        for ask, n in mine.items():
+            if ask[0] != "block":
+                lines[base + len(appended)] = ask
+                appended.append(ask_line(n, ask))   # with full paths already
+        if any(HIDDEN.get(ty) == [] for ty in types):
+            appended.append("fn couplet_has_model<CoupletT: ::core::marker::Model>() {}")
+        path.write_text(head + "\n".join(appended) + "\n")
         prefix = by_file[rel]["prefix"]
-        info[rel] = {"prefix": prefix, "lines": lines, "types": types, "import": f"{prefix}{first}-ensures"}
+        info[rel] = {"prefix": prefix, "lines": lines, "types": types, "import": f"{prefix}{first}-ensures", "asks": mine}
     return info
 
 
 def type_check_failures(output, type_info, lemmas):
-    """Find appended couplet_is_ compile errors or failed couplet_is_ contract imports."""
+    """Find appended couplet_is_ compile errors or failed couplet_is_ contract imports. A question of `to_ask` counts as a bad type, too, if
+    its line of Rust, an import for it or its lemma fails."""
     bad_types, bad_files = set(), set()
     for path, line, block in errors_by_line(output, "Couplet.antt"):
-        if path.endswith("Couplet.antt") and lemmas.key_at(line) is None:
-            if missing := re.search(r"module `Rattle\.[^`]*\.types` has no `([^`]+)`", block):   # it has a model, for one
-                bad_types |= {(rel, ty) for rel, data in type_info.items() for ty in data["types"]
-                              if ty in own_types() and Ty(ty).antt == missing[1]}
+        if path.endswith("Couplet.antt") and (key := lemmas.key_at(line)):
+            bad_types |= {(rel, key) for rel, data in type_info.items() if key in data["asks"]}
+            continue
+        if path.endswith("Couplet.antt"):
+            block = re.sub(r"\((?:did you mean|names in it that begin alike)\b[^()]*\)", "", block)   # AnTT suggests names that are there
+            asked = lemmas.text.split("\n")[line - 1]
+            bad_types |= {(rel, ask) for rel, data in type_info.items() for ask, n in data["asks"].items()
+                          if asked in ask_imports(n, ask, lemmas.crate, data["prefix"])}
+            if missing := re.search(r"module `Rattle\.[^`]*\.(?:types|contracts)` has no `([^`]+)`(?:[^\n]*\. Further on in this line, not found: ([^\n]*))?", block):
+                names = {missing[1], *re.findall(r"`([^`]+)`", missing[2] or "")}
+                bad_types |= {(rel, ty) for rel, data in type_info.items() for ty in data["types"]   # it has a model, for one
+                              if ty in own_types() and names & {Ty(ty).antt, ty in GHOSTS and Ty(ty).claim}}
+                bad_types |= {(rel, ("contract", f)) for rel, data in type_info.items() for f in data["lines"].values()
+                              if isinstance(f, Function) and f"{f.cname}-ensures" in names}
             for rel, data in type_info.items():
                 imp = data["import"]
                 if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(imp)}(?![A-Za-z0-9_-])", block):
@@ -2105,15 +2893,29 @@ def type_check_failures(output, type_info, lemmas):
 
 
 def used_structs(functions):
-    return sorted({t for f in functions for ty in f.types for t in parts_of(ty) if t in STRUCTS})
+    """The ones whose fields Couplet names, those of a hidden result too: it compares two of them field by field. A hidden value that only
+    comes in is just a name, so what Couplet read in it doesn't matter. Nor does it for a dim one, since no ONE-LINER rests on that."""
+    compared = lambda f, t: t not in HIDDEN or HIDDEN[t] and t not in DIM and t in parts_of(f.ret)
+    return sorted({t for f in functions for ty in f.types for t in parts_of(ty) if t in STRUCTS and compared(f, t)})
 
 
 def fields_lemma(name):
     """AnTT confirms that Couplet listed every field of the struct. A field left out could hide a second answer."""
     ty = Ty(name)
-    fields = "; ".join(f"{fl} = v.{fl}" for fl, _ in ty.fields)
-    return (f"pub couplet-fields-{ty.antt} : (v : {ty.antt}) → v ≡ record {{ {fields} }}\n"
+    fields = "; ".join(f"{fl} = v.{fl}" for fl in HIDDEN.get(name) or [fl for fl, _ in ty.fields])
+    return (f"pub couplet-fields-{ty.antt} : (v : {ty.antt}) → v ≡ record {{ {fields} }}\n".replace("{  }", "{}") +
             f"couplet-fields-{ty.antt} v = refl")
+
+
+def lone_lemma(name):
+    """Does a contract see only one value of this type, as its model shows it? Then any two results are the same to it, whatever it says."""
+    ty = Ty(name)
+    return f"pub couplet-lone-{ty.antt} : (v w : {ty.antt}) → v ≡ w\ncouplet-lone-{ty.antt} v w = grind"
+
+
+def modeled_in(f):
+    """The types with a model in what this function gives back."""
+    return sorted(t for t in parts_of(f.ret) if HIDDEN.get(t) == [])
 
 
 def probe_lemmas(f, lemmas):
@@ -2165,7 +2967,7 @@ FULL_BAD = ("…", "cut:", "(unfolded", "couplet_old_", "-as-written")
 def is_first_type(rust):
     """Whether Couplet could read this type from the start: a number, a bool, `&[u8]`, or a struct of numbers and bools."""
     plain, fields = {"u8", "u16", "u32", "u64", "usize", "bool"}, STRUCTS.get(rust)
-    return rust in plain or rust == SLICE or bool(fields) and all(t in plain for _, t in fields)
+    return rust in plain or rust == SLICE or bool(fields) and rust not in GHOSTS and all(t in plain for _, t in fields)
 
 
 def has_old_hash(f):
@@ -2175,9 +2977,10 @@ def has_old_hash(f):
 
 def has_first_types(f):
     """Whether a result at a few inputs is enough for a ONE-LINER, with a note that says so. A struct needs names for its fields:
-    `struct Wrap(u64)` came later, so it needs a proof for every input."""
-    names = [name for t in [f.ret] + [t for _, t in f.params] for name, _ in STRUCTS.get(t, [])]
-    return has_old_hash(f) and not any(name.startswith("field-") for name in names)
+    `struct Wrap(u64)` came later, so it needs a proof for every input. So does one from a crate next door."""
+    types = [f.ret] + [t for _, t in f.params]
+    names = [name for t in types for name, _ in STRUCTS.get(t) or []]
+    return has_old_hash(f) and not any(name.startswith("field-") for name in names) and NEXT_DOOR.keys().isdisjoint(types)
 
 
 def contract_hash(text, f=None, files=()):
@@ -2234,14 +3037,15 @@ def as_accepted(text, item):
 def contract_files(crate_dir):
     """[path, SHA-256] of each file in the crate that can change what a contract means: its source, its specs and
     lemmas, the proofs Rattle reads for contracts, any AnTT library inside the crate, and its build files.
-    Function bodies count too: a contract can depend on one through a macro, `line!()` or `include_str!`."""
+    Function bodies count too: a contract can depend on one through a macro, `line!()` or `include_str!`.
+    What an editor leaves there doesn't. Only `#[path]` or `include_str!` could read that, and with those it's DRAFT."""
     found = []
     libraries = [p.parent for p in crate_dir.rglob("BUILD*") if p.parent != crate_dir]
     for path in sorted(p for p in crate_dir.rglob("*") if p.is_file()):
         rel = path.relative_to(crate_dir).as_posix()
         if crate_dir in KIT_COPIES and rel.startswith("needs/"):   # another crate
             continue
-        if not (rel.startswith(("src/", "specs/", "lemmas/", "proofs/Impls/")) or rel == "proofs/Impls.antt"
+        if not (rel.startswith(("src/", "specs/", "lemmas/", "proofs/Impls/")) and not an_editors(path.name) or rel == "proofs/Impls.antt"
                 or path.name in ("BUILD", "BUILD.bazel", "antt-project.json") or path.suffix == ".bzl"
                 or path.suffix == ".antt" and (not rel.startswith("proofs/")
                                                or any(path.is_relative_to(p) for p in libraries))):
@@ -2556,9 +3360,20 @@ def counterexample(block, f):
             "r": value_of(values, "res_r", f.ret), "s": value_of(values, "res_s", f.ret)}
 
 
-def is_open_list(rust):
-    """`[u8]`, what a `&mut [u8]` points to. An array `[u8; 4]` isn't one."""
-    return rust.startswith("[") and ";" not in rust
+def named_parts(rust, name):
+    """The parts of a value that have a name of their own, each with its type, like `res_r.low.start` for a field of a field."""
+    ty = Ty(rust)
+    return [part for fl, t in ty.fields for part in named_parts(t, f"{name}.{fl}")] if ty.fields else [(name, rust)]
+
+
+def part_at(value, way):
+    """What stands at the end of this way through a value's fields."""
+    return functools.reduce(lambda value, name: value[name], way, value)
+
+
+def with_part(value, way, new):
+    """The value with something else at the end of this way through its fields."""
+    return dict(value, **{way[0]: with_part(value[way[0]], way[1:], new)}) if way else new
 
 
 def answer_values(f, answer):
@@ -2577,22 +3392,23 @@ def answers_near(f, at, limit=9):
     return [row for row in rows if fits_input(f, at, row)][:limit]
 
 
-def fits_input(f, at, answer):
+def fits_input(f, at, answer, long=False):
     """Whether this answer is a real one: each part fits its type, and a `&mut` slice keeps its length."""
-    return fits(f.ret, answer, f.usize_bits) and all(
-        len(answer_values(f, answer)[p]) == len(at[p]) for p, t in late_params(f) if is_open_list(t))
+    return fits(f.ret, answer, f.usize_bits, long) and all(
+        size(answer_values(f, answer)[p]) == size(at[p]) for p, t in late_params(f) if is_open_list(t))
 
 
 def searched_counterexamples(f, limit=27, req=""):
     """For a bool result, the only possible pair is true and false: try them at sample inputs. For a
     struct with a bool field (where omega prints no values), try results that differ in one field."""
     ty = Ty(f.ret)
+    most = max(4, min(len(named_parts(f.ret, "")), 12))   # so that each part of a small struct gets a change
     if late_params(f):
         found = [{"inputs": at, "r": r, "s": s} for at in candidate_inputs(f, 9, req) for r in answers_near(f, at, 3)
-                 for s in changes(f.ret, r)[:4] if fits_input(f, at, s)]
+                 for s in changes(f.ret, r)[:most] if fits_input(f, at, s)]
         return found[:limit]
     if ty.variants or ty.item and f.ret != SLICE or ty.fields and not all(Ty(t).bound or t == "bool" for _, t in ty.fields):
-        found = [{"inputs": at, "r": r, "s": s} for at in candidate_inputs(f, 6, req) for r in ty.samples()[:3] for s in changes(f.ret, r)[:3]]
+        found = [{"inputs": at, "r": r, "s": s} for at in candidate_inputs(f, 6, req) for r in ty.samples()[:3] for s in changes(f.ret, r)[:most - 1]]
         return [cex for cex in found if fits(f.ret, cex["s"])][:limit]
     if not has_slice(f) and f.ret != "bool" and not (ty.fields and has_bool(f.ret)):
         return []
@@ -2642,58 +3458,87 @@ def literal_args(f, at):
     return [f"({Ty(t).literal(at[p])})" for p, t in f.params]
 
 
-def confirm_lemma(f, cex, req_text, ens_text, tag, unfolding=""):
+def confirm_lemma(f, cex, req_text, ens_text, tag, unfolding="", tactic=""):
     """No COUPLET without this one. AnTT checks that the input is allowed, that the two results differ, and that
     both meet ensures."""
     r, s = cex["r"], cex["s"]
-    return passing_lemma(f, f"confirm{tag}", cex["inputs"], [r, s], [Ty(f.ret).differ(r, s)], req_text, ens_text, unfolding)
+    return passing_lemma(f, f"confirm{tag}", cex["inputs"], [r, s], [Ty(f.ret).differ(r, s)], req_text, ens_text, unfolding, tactic)
 
 
-def answer_lemma(f, at, result, req_text, ens_text, tag, unfolding="", tactic="grind"):
+def answer_lemma(f, at, result, req_text, ens_text, tag, unfolding="", tactic=""):
     """AnTT checks that the input is allowed and that this result meets ensures."""
     return passing_lemma(f, f"answer{tag}", at, [result], [], req_text, ens_text, unfolding, tactic)
 
 
 def value_lemma(f, at, tag, unfolding=""):
     """Wrong on purpose. AnTT's refusal prints what the contract says at this input, with every number worked out."""
-    return (f"pub couplet-value{tag}-{f.cname} {{𝓁}} : {ctx(f)} (res_r : {Ty(f.ret).antt}) → "
+    return (f"pub couplet-value{tag}-{f.cname} {{𝓁}} : {ctx_at(f)} (res_r : {Ty(f.ret).antt}) → "
             f"{ensures_at(f, literal_args(f, at), 'res_r')} → ⊥\n"
             f"{unfold_line(f, unfolding)}"
-            f"couplet-value{tag}-{f.cname} ct cc res_r = λ h. h")
+            f"couplet-value{tag}-{f.cname} {given_at(f)} res_r = λ h. h")
 
 
-def some_lemma(f, at, tag, unfolding="", proof="grind (usize_bits_cases)"):
-    """If requires allows this input, some result fits its type and meets ensures. grind looks for that result by itself.
-    A usize has 32 or 64 bits, and usize_bits_cases says so. A contract may depend on that number."""
-    args, rt = literal_args(f, at), Ty(f.ret)
-    fits = real_facts(f, f.ret, "res_r") + kept_lengths(f, args, "res_r")
-    return (f"pub couplet-some{tag}-{f.cname} {{𝓁}} : {ctx(f)} → {requires_at(f, args)} → "
+def some_lemma(f, at, tag, unfolding="", ruled_out=False):
+    """If requires and the ghost fields allow this input, some result fits its type and meets ensures. grind looks for that result by
+    itself, or it shows that they don't allow it. A usize has 32 or 64 bits, and usize_bits_cases says so. A contract may depend on
+    that number."""
+    args, rt, claims = literal_args(f, at), Ty(f.ret), claims_at(f, at)
+    fits, names = real_facts(f, f.ret, "res_r") + kept_lengths(f, args, "res_r"), [*(f"hc{i}" for i in range(len(claims))), "hq"]
+    proof = f"absurd (grind ({', '.join(names)}))" if ruled_out else "grind (usize_bits_cases)"
+    return (f"pub couplet-some{tag}-{f.cname} {{𝓁}} : {ctx_at(f)} → {''.join(f'{claim} → ' for claim in claims)}{requires_at(f, args)} → "
             f"(res_r : {rt.antt}) × {''.join(f'({fact}) × ' for fact in fits)}({ensures_at(f, args, 'res_r')})\n"
             f"{unfold_line(f, unfolding)}"
-            f"couplet-some{tag}-{f.cname} ct cc hq = {proof}")
+            f"couplet-some{tag}-{f.cname} {given_at(f)} {' '.join(names)} = {proof}")
 
 
-def unfold_line(f, names=""):
+def unfold_line(f, names="", at=None):
     """AnTT works out take and drop by itself. For replicate it wants to be asked. It refuses a name that comes twice,
-    and dict.fromkeys drops those."""
-    names = (["replicate"] if has_slice(f) else []) + names.split()
+    and dict.fromkeys drops those. With a list that's too long to write down in the input, it must not write that one out."""
+    names = [name for name in (["replicate"] if has_slice(f) else []) + names.split() if name != "replicate" or not holds_long(at)]
     return f"unfolding {' '.join(dict.fromkeys(names))}\n" if names else ""
 
 
-def passing_lemma(f, name, at, results, extra, req_text, ens_text, unfolding, tactic="grind"):
+def grind_with(at, names=()):
+    """grind, with the lemmas that it needs to hear about. How long such a list is, it doesn't know by itself either."""
+    names = [*names, *["length-replicate"] * holds_long(at)]
+    return f"grind ({', '.join(names)})" if names else "grind"
+
+
+def seen_by(fact):
+    """What proves one of the facts of `real_ranges`: a comparison of two numbers, or the claim that a ghost field makes."""
+    return "grind" if "-invariant {0} " in fact else "omega"
+
+
+def part_lemma(f, at, i, tag, unfolding="", front=()):
+    """What does an answer that passes have in this part of it? The lemma claims that it's always the plainest value: 0, false, an empty
+    list. As a rule that's wrong, and then grind's refusal names another one. If AnTT accepts it, that's an answer, too. With `front`, the
+    first items of a list, it asks what comes behind those."""
+    args, rt, (part, rust) = literal_args(f, at), Ty(f.ret), named_parts(f.ret, "res_r")[i]
+    facts = rt.ranges("res_r") + kept_lengths(f, args, "res_r")
+    names = [f"rg{k}" for k in range(len(facts))] + ["hr", "e"]
+    plain, said = "[]" if front else Ty(rust).literal(value_of({}, "", rust)), grind_with(at, names)
+    whole = f"({''.join(f'({Ty(Ty(rust).item).literal(v)}) ∷ ' for v in front)}v)" if front else "v"
+    antt = f"List ({Ty(Ty(rust).item).antt})" if front else Ty(rust).antt
+    return (f"pub couplet-part{i}{tag}-{f.cname} {{𝓁}} : {ctx_at(f)} (res_r : {rt.antt}) (v : {antt}) → {''.join(h + ' → ' for h in facts)}"
+            f"{ensures_at(f, args, 'res_r')} → {whole} ≡ {part} → v ≡ ({plain})\n"
+            f"{unfold_line(f, unfolding, at)}"
+            f"couplet-part{i}{tag}-{f.cname} {given_at(f)} res_r v {' '.join(names)} = {said}")
+
+
+def passing_lemma(f, name, at, results, extra, req_text, ens_text, unfolding, tactic=""):
     """The input and the results fit their types, the input meets requires, and each result meets ensures. `unfolding`
-    names the specs that the proof may look inside. The statement stays the same."""
+    names the specs that the proof may look inside, and `tactic` is what proves ensures. The statement stays the same."""
     args = literal_args(f, at)
     rt = Ty(f.ret)
-    parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(at[p], f.usize_bits)]
-    parts += [(fact, "omega") for v in results for fact in rt.real_ranges(v, f.usize_bits)] + extra
+    parts = [(fact, seen_by(fact)) for p, t in f.params for fact in Ty(t).real_ranges(at[p], f.usize_bits)]
+    parts += [(fact, seen_by(fact)) for v in results for fact in rt.real_ranges(v, f.usize_bits)] + extra
     parts += [(fact, "refl") for v in results for fact in kept_lengths(f, args, f"({rt.literal(v)})")]
-    parts += [(requires_at(f, args), proof_of(req_text))]
-    parts += [(ensures_at(f, args, f"({rt.literal(v)})"), proof_of(ens_text, tactic)) for v in results]
-    return (f"pub couplet-{name}-{f.cname} {{𝓁}} : {ctx(f)} → "
+    parts += [(requires_at(f, args), proof_of(req_text, grind_with(at)))]
+    parts += [(ensures_at(f, args, f"({rt.literal(v)})"), proof_of(ens_text, tactic or grind_with(at))) for v in results]
+    return (f"pub couplet-{name}-{f.cname} {{𝓁}} : {ctx_at(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
-            f"{unfold_line(f, unfolding)}"
-            f"couplet-{name}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
+            f"{unfold_line(f, unfolding, at)}"
+            f"couplet-{name}-{f.cname} {given_at(f)} = ({', '.join(q for _, q in parts)})")
 
 
 # A contract can ask for something no answer can meet, like a number below 3 and above 5. That's easy to do before the
@@ -2709,20 +3554,21 @@ def impossible_lemma(f, at, req_text, tag, grind=False, unfolding=""):
     no_result = f"(res_r : {rt.antt}) → " + "".join(f"{h} → " for h in facts) + f"{ensures_at(f, args, 'res_r')} → ⊥"
     tactic = "grind" if grind or has_bool(f.ret) else "omega"
     proof = f"λ res_r {' '.join(names + ['hr'])}. {tactic} ({', '.join(names + ['hr'])})"
-    return (f"pub couplet-impossible{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
-            f"({requires_at(f, args)}) × ({no_result})\n"
+    claims = claims_at(f, at)
+    return (f"pub couplet-impossible{tag}-{f.cname} {{𝓁}} : {ctx_at(f)} → "
+            f"{''.join(f'({claim}) × ' for claim in claims)}({requires_at(f, args)}) × ({no_result})\n"
             f"{unfold_line(f, unfolding) if grind else ''}"
-            f"couplet-impossible{tag}-{f.cname} ct cc = ({proof_of(req_text)}, {proof})")
+            f"couplet-impossible{tag}-{f.cname} {given_at(f)} = ({'grind, ' * len(claims)}{proof_of(req_text)}, {proof})")
 
 
 def allowed_lemma(f, at, req_text, tag, unfolding=""):
     """AnTT checks that this input fits its types and meets requires."""
-    parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(at[p], f.usize_bits)]
+    parts = [(fact, seen_by(fact)) for p, t in f.params for fact in Ty(t).real_ranges(at[p], f.usize_bits)]
     parts += [(requires_at(f, literal_args(f, at)), proof_of(req_text))]
-    return (f"pub couplet-allowed{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
+    return (f"pub couplet-allowed{tag}-{f.cname} {{𝓁}} : {ctx_at(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
             f"{unfold_line(f, unfolding)}"
-            f"couplet-allowed{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
+            f"couplet-allowed{tag}-{f.cname} {given_at(f)} = ({', '.join(q for _, q in parts)})")
 
 
 def refused_lemma(f, at, result, req_text, ens_text, tag, unfolding="", more=()):
@@ -2730,16 +3576,16 @@ def refused_lemma(f, at, result, req_text, ens_text, tag, unfolding="", more=())
     follow from `hr`, which says that it does."""
     args, rt = literal_args(f, at), Ty(f.ret)
     literal = f"({rt.literal(result)})"
-    extra = [(fact, "omega") for fact in rt.real_ranges(result, f.usize_bits)] + [(fact, "refl") for fact in kept_lengths(f, args, literal)]
+    extra = [(fact, seen_by(fact)) for fact in rt.real_ranges(result, f.usize_bits)] + [(fact, "refl") for fact in kept_lengths(f, args, literal)]
     extra += [(f"{ensures_at(f, args, literal)} → ⊥", f"λ hr. grind ({', '.join(['hr', *more])})")]
     return passing_lemma(f, f"refused{tag}", at, [], extra, req_text, ens_text, unfolding)
 
 
 def ruled_out_lemma(f, at, tag, unfolding=""):
     """AnTT checks that requires doesn't allow this input."""
-    return (f"pub couplet-ruledout{tag}-{f.cname} {{𝓁}} : {ctx(f)} → {requires_at(f, literal_args(f, at))} → ⊥\n"
+    return (f"pub couplet-ruledout{tag}-{f.cname} {{𝓁}} : {ctx_at(f)} → {requires_at(f, literal_args(f, at))} → ⊥\n"
             f"{unfold_line(f, unfolding)}"
-            f"couplet-ruledout{tag}-{f.cname} ct cc hq = grind (hq)")
+            f"couplet-ruledout{tag}-{f.cname} {given_at(f)} hq = grind (hq)")
 
 
 def slice_samples(name, req):
@@ -2760,15 +3606,17 @@ def candidate_inputs(f, limit=27, req=""):
     # The last parameter changes fastest, so slices go last. Otherwise the tries run out on offsets.
     params = sorted(f.params, key=lambda param: bool(Ty(param[1]).item))
     names = [p for p, _ in params]
-    choices = [slice_samples(p, req) if t == SLICE else Ty(t).samples() for p, t in params]
+    choices = [slice_samples(p, req) if t == SLICE else [f"in_{p}"] if is_hidden(t) else Ty(t).samples() for p, t in params]
     return [dict(zip(names, combo)) for combo in itertools.islice(itertools.product(*choices), limit)]
 
 
 def sample_inputs(f):
     """The inputs that every contract is tried at. The first 27 combinations never change the first of many parameters.
     So after them, each number, bool, enum and slice also takes each of its values once, with the rest left alone.
-    If there are at most 64 inputs in all, every one of them is tried."""
-    found = candidate_inputs(f)
+    If there are at most 64 inputs in all, every one of them is tried. A hidden input is one name for all of its values. Inside another
+    type there's no name for it, and then there may be no input to try at all."""
+    if not (found := candidate_inputs(f)):
+        return []
 
     def each_sample(rust, value):
         ty = Ty(rust)
@@ -2776,6 +3624,8 @@ def sample_inputs(f):
             return [dict(value, **{name: v}) for name, t in ty.fields for v in each_sample(t, value[name])]
         top = 2 ** 64 - 1
         more = {"usize": [top], "isize": [["pos", top // 2], ["negsuc", top // 2]]}.get(rust, []) if f.usize_bits == 64 else []
+        if ty.item and ty.length is None and rust not in TEXTS:   # a contract like `result ≡ first + 1` only fails at the far end
+            more = [[v] for v in Ty(ty.item).samples()[-2:]]
         return ty.samples(max(9, min(len(ty.variants or ()), 64))) + more   # of an enum, each case at least once, up to 64 of them
 
     found += [dict(found[0], **{p: v}) for p, t in f.params for v in each_sample(t, found[0][p])]
@@ -2785,23 +3635,27 @@ def sample_inputs(f):
     return [at for k, at in enumerate(found) if at not in found[:k]]
 
 
-def fits(rust, value, usize_bits=32):
-    """Whether a value found in AnTT's text is a real one of this type (usize as in real_ranges)."""
+def fits(rust, value, usize_bits=32, long=False):
+    """Whether a value found in AnTT's text is a real one of this type (usize as in real_ranges). A list may only be longer than
+    SLICE_LIMIT with `long`, and then no longer than one can be."""
     ty = Ty(rust)
+    if is_hidden(rust):
+        return isinstance(value, str) and bool(re.fullmatch(r"in_\w+", value))   # an input's own name. No other value can be written down
     if ty.fields is not None:
-        return all(fits(t, value[name], usize_bits) for name, t in ty.fields)
+        return all(fits(t, value[name], usize_bits, long) for name, t in ty.fields)
     if ty.variants:
-        return all(fits(t, v, usize_bits) for (_, t), v in zip(ty.payload(value), value[1:]))
+        return all(fits(t, v, usize_bits, long) for (_, t), v in zip(ty.payload(value), value[1:]))
     if ty.item:
-        return len(value) <= SLICE_LIMIT and ty.length in (None, len(value)) and all(fits(ty.item, v, usize_bits) for v in value)
+        most = 2 ** (usize_bits - 1) // max(bytes_of(ty.item, usize_bits)[1], 1) - 1 if long and isinstance(value, Long) else SLICE_LIMIT
+        return (size(value) <= most if ty.length is None else size(value) == ty.length) and all(fits(ty.item, v, usize_bits, long) for v in value)
     return not ty.bound or value < (2 ** usize_bits // ty.sized if ty.sized else ty.bound) and not (rust == "char" and 0xD800 <= value < 0xE000)
 
 
 def printed_values(block):
     """The values a refusal names, like `in_x` = `Some 5` or `in_s.now` = `1 ∷ 2 ∷ []`, as text. A list that AnTT cuts off
-    isn't one."""
+    isn't one. A long value starts on a line of its own."""
     block = block.replace("«", "").replace("»", "")
-    return {name: a or b for name, a, b in re.findall(r"`([^`]+)` = (?:`([^`]*)`|([\w-]+(?:\.[\w-]+)*))", block) if "…" not in a}
+    return {name: a or b for name, a, b in re.findall(r"`([^`]+)` =\s+(?:`([^`]*)`|([\w-]+(?:\.[\w-]+)*))", block) if "…" not in a}
 
 
 VALUE_WORD = re.compile(r"\s*(\[\]|∷|[(){};,=]|[^\s(){};,=∷\[\]]+)")
@@ -2809,6 +3663,8 @@ VALUE_WORD = re.compile(r"\s*(\[\]|∷|[(){};,=]|[^\s(){};,=∷\[\]]+)")
 
 def read_value(text, rust):
     """A value as AnTT prints it, like `Some record {lo = 2; hi = 3}`. None if it isn't one of this type."""
+    if is_hidden(rust):
+        return m[1] if (m := re.fullmatch(r"\(?(in_\w+)\)?", text.strip())) else None
     words, i, text = [], 0, text.replace("«", "").replace("»", "")
     while i < len(text.rstrip()):
         if not (m := VALUE_WORD.match(text, i)):
@@ -2854,7 +3710,7 @@ def read_value(text, rust):
             return found
         if ty.rust == "()":
             return take("tt") and {}
-        if ty.fields:
+        if ty.fields is not None:
             take("record")
             take("{")
             found, types = {}, dict(ty.fields)
@@ -2894,6 +3750,8 @@ def read_value(text, rust):
 def value_of(printed, name, rust):
     """One value of this type, from the ones a refusal names. What it doesn't name is the plainest one."""
     ty = Ty(rust)
+    if is_hidden(rust):
+        return name
     if name in printed and (found := read_value(printed[name], rust)) is not None:
         return found
     if ty.fields is not None:
@@ -2907,7 +3765,8 @@ def value_of(printed, name, rust):
             return found
         n = printed.get(f"length {seen}", "0")
         n = ty.length if ty.length is not None else int(n) if n.isdigit() else 0
-        return [97 if rust in TEXTS else value_of({}, "", ty.item)] * min(n, SLICE_LIMIT + 1)   # one too many doesn't fit
+        item = 97 if rust in TEXTS else value_of({}, "", ty.item)
+        return [item] * n if n <= SLICE_LIMIT or ty.length is not None else Long(item, n)
     word = printed.get(name, "")
     return (word if word in ("true", "false") else "false") if rust == "bool" else int(word) if word.isdigit() else 0
 
@@ -2924,17 +3783,25 @@ def named_input(f, block, cases=()):
     return {p: read_value(re.sub(r"in_[\w-]*", filled, text), t) for (p, t), text in zip(f.params, texts)}
 
 
+def in_turn(rows):
+    """The first of each row, then the second of each, and so on. So the start of the list leaves no row out."""
+    nothing = object()
+    return [v for turn in itertools.zip_longest(*rows, fillvalue=nothing) for v in turn if v is not nothing]
+
+
 def changes(rust, value):
-    """This value with one thing in it changed, each time to something near."""
+    """This value with one thing in it changed, each time to something near. Every field of a struct gets its turn."""
     ty = Ty(rust)
+    if is_hidden(rust):
+        return []
     if ty.fields is not None:
-        return [dict(value, **{name: v}) for name, t in ty.fields for v in changes(t, value[name])]
+        return in_turn([[dict(value, **{name: v}) for v in changes(t, value[name])] for name, t in ty.fields])
     if ty.variants:
         inside = [[*value[:i + 1], v, *value[i + 2:]] for i, (_, t) in enumerate(ty.payload(value)) for v in changes(t, value[i + 1])]
         return inside + [v for v in ty.samples() if v[0] != value[0]]
     if ty.item:
         found = [value[:i] + [v] + value[i + 1:] for i in sorted({0, 1, len(value) - 1}) if 0 <= i < len(value)
-                 for v in changes(ty.item, value[i])[:2]]
+                 for v in changes(ty.item, value[i])[:2]] if not isinstance(value, Long) else []
         return found if ty.length is not None else found + [v for v in ty.samples() if v != value][:3]
     if rust == "bool":
         return ["false" if value == "true" else "true"]
@@ -2955,20 +3822,24 @@ def printed_pairs(block, f):
             and fits_input(f, at, a) and fits_input(f, at, b)]
 
 
-def allowed_inputs(f, req, refusals, limit=80, small=range(2, 17), cases=()):
+def allowed_inputs(f, req, refusals, limit=80, small=range(2, 17), cases=(), long=False):
     """Inputs that may meet requires, most likely first: the values in the tactics' refusals to call requires
-    impossible, the usual samples, the numbers written in requires, then small numbers. AnTT decides."""
+    impossible, the usual samples, the numbers written in requires, then small numbers. AnTT decides. With `long`, a
+    list may be too long to write down."""
     found = []
     if not small and any(Ty(t).item for _, t in f.params):
         limit *= 2   # each number below also becomes the first item of a list, and that may push no other input off the end
 
     def add(at):
-        if at not in found and all(at[p] is not None and fits(t, at[p], f.usize_bits) for p, t in f.params):
+        at = {p: f"in_{p}" if is_hidden(t) else at[p] for p, t in f.params}
+        if at not in found and all(at[p] is not None and fits(t, at[p], f.usize_bits, long) for p, t in f.params):
             found.append(at)
 
     def everywhere(rust, n, sign="pos"):
         """The number n in every place of this type that holds a number."""
         ty = Ty(rust)
+        if is_hidden(rust):
+            return None
         if ty.fields is not None:
             return {fl: everywhere(t, n, sign) for fl, t in ty.fields}
         if ty.variants:
@@ -2986,7 +3857,8 @@ def allowed_inputs(f, req, refusals, limit=80, small=range(2, 17), cases=()):
     for block in refusals:
         if at := named_input(f, block, cases):
             add(at)
-    samples = candidate_inputs(f, req=req)
+    if not (samples := candidate_inputs(f, req=req)):
+        return []
     for at in samples:
         add(at)
     signs = ("pos", "negsuc") if any(p in SIGNED for _, t in f.params for p in parts_of(t)) else ("pos",)
@@ -3018,10 +3890,25 @@ def open_lists(rust):
     return [t for t in parts_of(rust) if Ty(t).item and Ty(t).length is None]
 
 
+def roomless(f):
+    """A list in this signature whose items take no room, like `&[()]`, or a hidden type that may have one in it, or None. A computer does
+    hold the longest one of those."""
+    return next((t for ty in f.types for t in open_lists(ty) if not bytes_of(Ty(t).item)[0]), None) or next(
+        (t for ty in f.types for t in parts_of(ty) if is_hidden(t) and INSIDE.get(t, {LIST, EMPTY}) == {LIST, EMPTY}), None)
+
+
+def rattle_knows(f, at):
+    """Whether Rattle's proof of `#[total]` is enough at an input where AnTT finds no result. A hidden type has more values to AnTT than it
+    really has, and that can be what keeps it from telling, if the contract speaks of one. But a body may also run out of memory. So
+    the proof isn't enough if a number in the input could make a list in the answer too long for any computer."""
+    speaks_of = lambda p: re.search(rf"(?<![\w-]){re.escape(p)}(?![\w-])", f.clauses_text)
+    return f.gives_result and (hides(f.ret) or any(hides(t) and speaks_of(p) for p, t in f.params)) and not (
+        biggest(at) > MILLION and (open_lists(f.ret) or hides(f.ret)))
+
+
 def may_grow(f):
-    """Whether the answer holds a list that can get longer, up to a length that no computer can hold. Items that take no room,
-    like `[u8; 0]`, are different: a computer does hold the longest list of those."""
-    return bool(open_lists(f.ret)) and all(bytes_of(Ty(t).item)[0] for ty in f.types for t in open_lists(ty))
+    """Whether the answer holds a list that can get longer, up to a length that no computer can hold."""
+    return bool(open_lists(f.ret)) and not roomless(f)
 
 
 def named_lengths(refusals):
@@ -3090,6 +3977,203 @@ def names_to_unfold(refusals, names=""):
     return names
 
 
+def edge_inputs(f, said, most=48):
+    """Inputs at each number that the contract names and right behind it, once for each case of a parameter. That's where a condition ends, so
+    a contract can be loose there and nowhere else, like for a message that's too long."""
+    def with_number(rust, value, n):
+        """This value with n at one place in it, as a number or as the length of a list."""
+        ty = Ty(rust)
+        if ty.fields:
+            return [dict(value, **{name: v}) for name, t in ty.fields for v in with_number(t, value[name], n)]
+        if ty.variants:
+            return [[*value[:i], v, *value[i + 1:]] for i, (_, t) in enumerate(ty.payload(value), 1) for v in with_number(t, value[i], n)]
+        if ty.item and ty.length is None:
+            item = 97 if rust in TEXTS else value_of({}, "", ty.item)
+            return [[item] * n if n <= SLICE_LIMIT else Long(item, n)]
+        return [n] if ty.bound and rust != "char" else []
+
+    def each_case(rust, value):
+        ty = Ty(rust)
+        if ty.fields:
+            return [dict(value, **{name: v}) for name, t in ty.fields for v in each_case(t, value[name])]
+        if rust == "bool" or ty.variants and rust not in SIGNED:
+            samples = ty.samples(64)
+            return [v for k, v in enumerate(samples) if v[0] not in [value[0], *(w[0] for w in samples[:k])]]
+        return []
+
+    if not (plain := candidate_inputs(f, 1)):
+        return []
+    cases = plain + [dict(plain[0], **{p: v}) for p, t in f.params for v in each_case(t, plain[0][p])]
+    said = re.sub(r"\b(\d{1,3}) \^ (\d{1,3})\b", lambda m: str(int(m[1]) ** int(m[2])), said)
+    named = list(dict.fromkeys(int(n) for n in re.findall(r"(?<![\w-])\d{1,39}(?![\w-])", said) if int(n) > 1))[:12]   # the samples have 0 and 1
+    rows = [[dict(case, **{p: v}) for case in cases for p, t in f.params for v in with_number(t, case[p], n)] for n in sorted({n + d for n in named for d in (0, 1)}, reverse=True)]
+    found = [at for at in in_turn(rows) if all(fits(t, at[p], f.usize_bits, long=True) for p, t in f.params)]
+    return [at for k, at in enumerate(found) if at not in found[:k]][:most]
+
+
+def close_answers(answer, parts, most=12):
+    """An answer and others right beside it. First with another case in one part, like `Err` instead of `Ok` or `true` instead of `false`, and
+    in two, because a flag often goes with the kind of answer. Then one part at a time gets any other value."""
+    def cases(t, value):
+        firsts = {}
+        for v in Ty(t).samples() if Ty(t).variants else ():
+            firsts.setdefault(v[0], v)
+        return changes(t, value) if t == "bool" else [v for name, v in firsts.items() if name != value[0]]
+    turned = [(way, v) for way, t in parts for v in cases(t, part_at(answer, way))][:most]
+    twice = [with_part(with_part(answer, way, v), other, w) for (way, v), (other, w) in itertools.combinations(turned, 2) if way != other]
+    rows = in_turn([[with_part(answer, way, v) for v in changes(t, part_at(answer, way))] for way, t in parts])
+    return [answer, *(with_part(answer, way, v) for way, v in turned), *twice[:most], *rows[:most]]
+
+
+def can_be_plain(rust):
+    """Whether this type's plainest value can be written down. That's not so if it hides its insides."""
+    return fits(rust, value_of({}, "", rust))
+
+
+def cut_off(block, rust):
+    """The items of a list that AnTT printed before it stopped, like `251 ∷ 243 ∷ 12 …`. The last one may be half a number."""
+    ty, m = Ty(rust), re.search(r"`v` =\s+`([^`…]*)…", block)
+    if not m or not ty.item or ty.wrapped:
+        return []
+    items, depth, start = [], 0, 0
+    for i, c in enumerate(m[1]):
+        depth += (c in "({[") - (c in ")}]")
+        if c == "∷" and not depth:
+            items.append(read_value(m[1][start:i], ty.item))
+            start = i + 1
+    return items if None not in items else []
+
+
+def named_answers(places, parts, new_file, ask, label, inside, turns=5):
+    """What an answer that passes looks like at these inputs, as far as grind names it. `places` is {(function's name, number): (function,
+    input)}, `parts` the numbers of the parts to ask about, and a proof may look inside the specs in `inside`. AnTT prints about 200
+    characters of a list, so for the rest of a longer one it's asked again. Gives {place: answers}, first the one that AnTT is sure of,
+    then the places where no part can have any other value than the plainest one, and why a build broke, if one did."""
+    ways, said, fronts = {f.name: [(part.split(".")[1:], t) for part, t in named_parts(f.ret, "")] for f, _ in places.values()}, {}, {}
+
+    def named(values, t, old):
+        """What a refusal says that `v` is, or how long, if that's news."""
+        length = values.get("length v.now" if Ty(t).wrapped else "length v", "")
+        if any(re.fullmatch(r"v(\..*)?", name) for name in values) or Ty(t).item and length.isdigit() and int(length) != size(old):
+            return value_of(values, "v", t)
+        return None
+
+    for turn in range(turns):
+        file, now = new_file(), fronts if turn else {(place, i): [] for place, (f, _) in places.items() for i in parts[f.name]}
+        for ((name, k), i), front in now.items():
+            file.add(("part", name, (k, i)), part_lemma(*places[name, k], i, f"-{k}", inside[name], front))
+        refused, broken = ask(file, label + f"-{turn + 1}" * bool(turn)) if now else ({}, None)
+        if broken and not turn:
+            return {}, set(), broken
+        fronts = {}
+        for ((name, k), i), front in now.items() if not broken else ():
+            t, blocks = ways[name][i][1], refused.get(("part", name, (k, i)), [])
+            if front and not blocks:   # nothing comes behind those
+                said[(name, k), i] = [(True, front)]
+            for block in blocks:
+                if more := cut_off(block, t):
+                    fronts[(name, k), i] = front + more
+                elif front and (end := printed_values(block).get("v")) and (end := read_value(end, f"Vec<{Ty(t).item}>")) is not None:
+                    said[(name, k), i] = [("does not follow" in block, front + end)]
+            if blocks and not front:
+                said[(name, k), i] = [("does not follow" in block, printed_values(block)) for block in blocks]
+        if not fronts:
+            break
+
+    found, only = {}, set()
+    for place, (f, at) in places.items():
+        # Where grind says nothing, a `&mut` parameter keeps the value it had, and anything else gets the plainest one.
+        late = dict(late_params(f))
+        start = [at[name] if name in late else next((at[p] for p, t in f.params if is_hidden(t) and t == f.returns), value_of({}, "", f.returns))
+                 for name in f.answer]
+        answer, found[place] = start[0] if len(start) == 1 else {str(i): v for i, v in enumerate(start)}, []
+        if all((place, i) not in said for i in parts[f.name]):
+            only.add(place)
+        for sure in (True, False):   # first only what AnTT is sure of. grind also names values where it didn't look at everything
+            for i in parts[f.name]:
+                way, t = ways[f.name][i]
+                rows = said.get((place, i))
+                value = part_at(answer, way) if rows else value_of({}, "", t)
+                answer = with_part(answer, way, next((v for one, values in rows or [] if one or not sure
+                                                      if (v := named(values, t, value) if isinstance(values, dict) else values) is not None), value))
+            found[place].append(answer)
+    return found, only, None
+
+
+def nearby_pairs(functions, inputs, shapes, refusals, tried, new_file, ask, labels=("parts", "nearby"), only_result=False):
+    """For functions that are still undecided. grind names an answer that passes at a few inputs, part by part, and a second one may be right
+    beside it. AnTT says of each such answer whether it passes. Where only one does, it hears about those right beside that one, too. Then
+    AnTT has to say of two that they both pass and are different. `refusals` is what AnTT said about each function so far, and `tried` the
+    pairs that it refused. Gives {name: (pair, the lemma that confirms it)}, and what those lemmas import. `only_result` leaves the `&mut`
+    parameters as they were."""
+    found, answers = {}, {}
+    most = max(24, 180 // max(len(functions), 1))   # AnTT stops at 100 refusals, so more than that takes another build
+    unfold = {f.name: names_to_unfold(refusals[f.name]) for f in functions}
+    # grind doesn't know by itself that `m ++ []` is m, and a contract says that about an update with no data.
+    hints = {f.name: ["append-nil"] * ("++" in shapes[f.name][1] + f.clauses_text) for f in functions}
+    imports = ["from std.List use append-nil"] * any(hints.values()) + ["from native.List use length-replicate"] * any(map(holds_long, inputs.values()))
+
+    parts, open_parts = {f.name: [(part.split(".")[1:], t) for part, t in named_parts(f.ret, "")] for f in functions}, {}
+    last = {f.name: [str(len(f.answer) - 1)] if len(f.answer) > 1 else [] for f in functions}   # how the way to a part of the result starts
+    for f in functions:
+        first = sum(len(named_parts(t, "")) for _, t in late_params(f)) if only_result and f.returns != "()" else 0
+        open_parts[f.name] = [i for i, (_, t) in enumerate(parts[f.name]) if i >= first and can_be_plain(t)][:12]
+        inputs = dict(inputs, **{f.name: inputs[f.name][:max(4, most // max(len(open_parts[f.name]), 1))]})
+    places = {(f.name, k): (f, at) for f in functions for k, at in enumerate(inputs[f.name])}
+    named, only, broken = named_answers(places, open_parts, lambda: new_file(imports), ask, labels[0], unfold)
+    if broken:
+        return found, []
+
+    for f in functions:
+        rows = [[(at, one) for one in close_answers(answer, [parts[f.name][i] for i in open_parts[f.name]])]
+                for (name, k), (_, at) in places.items() if name == f.name and (name, k) not in only for answer in named[name, k]]
+        if unfold[f.name] or hints[f.name]:   # those had less to go by
+            rows += [[(pair["inputs"], pair[which]) for pair in tried[f.name] for which in "rs"]]
+        rows = [one for one in in_turn(rows) if fits_input(f, *one, long=True)]
+        answers[f.name] = [one for n, one in enumerate(rows) if one not in rows[:n]][:most]
+
+    def pairs_of(name):
+        """Two answers that pass at one input, first those that are the most alike, and of these the ones with two results."""
+        def apart(pair):
+            others = [way for way, _ in parts[name] if part_at(pair["r"], way) != part_at(pair["s"], way)]
+            return len(others), sum(way[:1] != last[name] for way in others)
+        return sorted(({"inputs": at, "r": r, "s": s} for (at, r), (other, s) in itertools.combinations(passed[name], 2) if at == other), key=apart)
+
+    def passing(now, label, inside):
+        """{name: (the answers that pass, what AnTT says about the others)}. A proof may look inside the specs in `inside`."""
+        file, keys = new_file(imports), {f.name: [("nearby", f.name, n) for n in range(len(answers[f.name]))] for f in now}
+        for f in now:
+            for key, (at, answer) in zip(keys[f.name], answers[f.name]):
+                file.add(key, answer_lemma(f, at, answer, *shapes[f.name][:2], f"-{label}{key[2]}", inside[f.name], grind_with(at, hints[f.name])))
+        refused, broken = ask(file, label) if file.ranges else ({}, None)
+        return {} if broken else {name: ([answers[name][n] for _, _, n in rows if ("nearby", name, n) not in refused],
+                                         [block for key in rows for block in refused.get(key, [])]) for name, rows in keys.items()}
+
+    passed, inside = {f.name: [] for f in functions}, dict(unfold)
+    for name, (fine, blocks) in passing(functions, labels[1], inside).items():
+        passed[name], unfold[name] = fine, names_to_unfold(blocks, inside[name])
+    for name, (fine, _) in passing([f for f in functions if unfold[f.name] != inside[f.name] and not pairs_of(f.name)], f"{labels[1]}-inside", unfold).items():
+        if fine:
+            passed[name], inside[name] = fine, unfold[name]
+    alone = [f for f in functions if passed[f.name] and not pairs_of(f.name)]
+    for f in alone:
+        rows = in_turn([[(at, one) for one in close_answers(answer, [parts[f.name][i] for i in open_parts[f.name]])] for at, answer in passed[f.name][:3]])
+        answers[f.name] = [one for n, one in enumerate(rows) if one not in answers[f.name] + rows[:n] and fits_input(f, *one, long=True)][:most]
+    for name, (fine, _) in passing(alone, f"{labels[1]}-beside", inside).items():
+        passed[name] += fine
+
+    file, pairs = new_file(imports), {f.name: pairs_of(f.name)[:3] for f in functions}
+    for f in functions:
+        for n, pair in enumerate(pairs[f.name]):
+            file.add(("nearby", f.name, n), confirm_lemma(f, pair, *shapes[f.name][:2], f"-{labels[1]}{n}", inside[f.name], grind_with(pair["inputs"], hints[f.name])))
+    refused, broken = ask(file, f"{labels[1]}-pair") if file.ranges else ({}, None)
+    for name, rows in pairs.items() if not broken else ():
+        for n, pair in enumerate(rows):
+            if ("nearby", name, n) not in refused:
+                found.setdefault(name, (pair, file.texts[("nearby", name, n)]))
+    return found, imports
+
+
 # ---------------------------------------------------------------- an answer for every input, asked once
 
 BIT_FACTS, BIT_BOUNDS = ["bit_and-le_left", "bit_and-le_right"], ["bit_or-lt-two-pow", "bit_xor-lt-two-pow"]
@@ -3123,6 +4207,19 @@ def bytes_of(rust, usize_bits=32):
     sizes = [[bytes_of(t, usize_bits) for _, t in fields] for fields in cases]
     fewest = max(sum(n for n, _ in case) for case in sizes) or int(len(cases) > 1)   # something has to say which case it is
     return fewest, PAGE + sum(PAGE + n for case in sizes for _, n in case)
+
+
+def too_big(rust, value, usize_bits):
+    """Whether no computer has room for this value. Even with addresses of 57 bits, a program gets half of them at most. A list that's too
+    long to write down can be longer than that: Rust's own limit is 2^63 bytes."""
+    ty = Ty(rust)
+    if isinstance(value, Long):
+        return value.count * bytes_of(ty.item, usize_bits)[0] > 2 ** 56 or too_big(ty.item, value.item, usize_bits)
+    if is_hidden(rust) or not holds_long(value):
+        return False
+    inside = [(t, value[name]) for name, t in ty.fields] if ty.fields else [(t, v) for (_, t), v in zip(ty.payload(value), value[1:])] if ty.variants else [
+        (ty.item, v) for v in value]
+    return any(too_big(t, v, usize_bits) for t, v in inside)
 
 
 def real_facts(f, rust, name, given=False):
@@ -3284,6 +4381,8 @@ def answers_to_suggest(f, case, limit=16):
         if ty.bound:
             return own + [f"({a} - {a} % {b})" for a in own[:2] for b in re.findall(r"res_r[\w.-]* % ([0-9]+)", ens)[:1]] + numbers
         own = own + [name for name, t in names.items() if t == rust]
+        if is_hidden(rust):
+            return own
         if ty.item:
             now = ".now" if ty.wrapped else ""
             lists = terms.get(part + now, []) + [name + (".now" if Ty(t).wrapped else "") for name, t in names.items()
@@ -3385,15 +4484,20 @@ def by_formula(says, ens, rest):
                 "record { lower = refl }" if any(text == "?" or "…" in text for text in says) else None)
 
 
+def claims_at(f, at):
+    """What the ghost fields say about this input."""
+    return [fact for p, t in f.params for fact in Ty(t).real_ranges(at[p], f.usize_bits) if seen_by(fact) == "grind"]
+
+
 def spelled_lemma(f, at, proof, tag, unfolding=""):
     """If requires allows this input, the result that the contract spells out fits its type. AnTT works it out by itself, so it
     never has to be printed, and it can be a long list. `proof` is one of by_formula's."""
-    args, rt = literal_args(f, at), Ty(f.ret)
+    args, rt, claims = literal_args(f, at), Ty(f.ret), claims_at(f, at)
     facts = real_facts(f, f.ret, "res_r") + kept_lengths(f, args, "res_r")
-    return (f"pub couplet-spelled{tag}-{f.cname} {{𝓁}} : {ctx(f)} → {requires_at(f, args)} → "
+    return (f"pub couplet-spelled{tag}-{f.cname} {{𝓁}} : {ctx_at(f)} → {''.join(f'{claim} → ' for claim in claims)}{requires_at(f, args)} → "
             f"(res_r : {rt.antt}) × ({ensures_at(f, args, 'res_r')}){''.join(f' × ({fact})' for fact in facts)}\n"
             f"{unfold_line(f, unfolding)}"
-            f"couplet-spelled{tag}-{f.cname} ct cc hq = ({', '.join(['_', proof] + [COMPUTE] * len(facts))})")
+            f"couplet-spelled{tag}-{f.cname} {given_at(f)} {'_ ' * len(claims)}hq = ({', '.join(['_', proof] + ['grind' if seen_by(fact) == 'grind' else COMPUTE for fact in facts])})")
 
 
 def every_lemmas(f, cases, tag, unfolding="", short=False, ens="?", roomy=False):
@@ -3464,13 +4568,14 @@ def every_lemmas(f, cases, tag, unfolding="", short=False, ens="?", roomy=False)
             for kind, (says, lines) in found.items() if len(lines) == len(cases)}
 
 
-def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, cases=None):
+def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, cases=None, ask=None):
     """At each place, a function and an input, AnTT has to find a result that passes, unless requires rules that input
     out. `places` maps (function name, number) to (function, input, whether to show the result). `names` lists the specs
     that a function's proofs may look inside. Gives AnTT's answer for each place: its key, lemma and result.
 
     The first builds also ask about every input at once. If AnTT says yes, only the input to show is left. If it refuses, the
-    input it names and the numbers in the contract become places too. Gives those answers, and the refusals, as well."""
+    input it names and the numbers in the contract become places too. Gives those answers, and the refusals, as well, and the functions
+    that got no last look because the time ran out."""
     found, asked_before, broken = {}, set(), None
     every, doubts, functions = {}, {name: [] for name in names}, {name: f for (name, _), (f, _, _) in places.items()}
     cases = cases or {name: contract_cases(f, {("probe-req", name): shapes[name][0], ("probe-ens", name): shapes[name][1]})
@@ -3497,7 +4602,7 @@ def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, 
         lists = any(Ty(p).item for p in parts_of(f.ret))   # nothing would keep its bytes below 256
         some = [("spelled", proof) for proof in dict.fromkeys(formulas[f.name]) if proof and (lists or step in "cd")]
         some += [] if lists else [("some", None)]
-        ruled_out = [] if is_unit(shapes[f.name][0]) else [("ruled-out", None)]
+        ruled_out = [] if is_unit(shapes[f.name][0]) and not guarded(f) else [("ruled-out", None)]
         results = [("answer", result) for result in results_to_try(f, at, refusals[place])]
         if step in "ab":
             return (some or ruled_out) + (results[:1] if show else [])
@@ -3511,13 +4616,13 @@ def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, 
         if kind == "some":
             return some_lemma(f, at, tag, names[f.name])
         if kind == "ruled-out":
-            return some_lemma(f, at, tag, names[f.name], "absurd (grind (hq))")
+            return some_lemma(f, at, tag, names[f.name], ruled_out=True)
         if kind == "impossible-grind":
             return impossible_lemma(f, at, shapes[f.name][0], tag, True, names[f.name])
         if kind == "value":
             return value_lemma(f, at, tag, names[f.name])
         # AnTT computes with big numbers where grind stops at a limit of its own. `search` compares what both sides compute to.
-        return answer_lemma(f, at, result, *shapes[f.name][:2], tag, names[f.name], "search (arith)" if kind == "worked-out" else "grind")
+        return answer_lemma(f, at, result, *shapes[f.name][:2], tag, names[f.name], "search (arith)" if kind == "worked-out" else "")
 
     for step, like in zip("abcdfge", "abcdcde"):   # the first letter goes into the lemmas' names, so it never comes twice
         lemmas, asked = new_file(), {}
@@ -3576,7 +4681,42 @@ def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, 
                 names[place[0]] = names_to_unfold(refused[key], names[place[0]])
             elif key[0] != "value" and (place not in found or key[0] not in ("ruled-out", "some", "spelled")):
                 found[place] = {"key": key, "lemma": lemmas.texts[key], "result": result}
-    return found, broken, every, doubts
+
+    # What's still open: part by part, grind may name an answer that AnTT cuts off everywhere else, like 65 bytes that a cipher gives.
+    parts = {name: [i for i, (_, t) in enumerate(named_parts(f.ret, "")) if can_be_plain(t)] for name, f in functions.items()}
+    left = {place: (f, at) for place, (f, at, _) in places.items() if is_open(place) and 0 < len(parts[f.name]) <= 12}
+    count, stopped = itertools.count(), broken or not ask
+
+    def try_out(tries, label):
+        """Which of these answers pass: rows of (place, answer, kind of lemma)."""
+        lemmas, asked = new_file(), {}
+        for place, result, kind in tries:
+            asked[key := (kind, place[0], f"h{next(count)}")] = (place, result)
+            lemmas.add(key, lemma(*left[place], kind, result, key[2]))
+        refused, stopped = ask(lemmas, label) if asked else ({}, None)
+        for key, (place, result) in asked.items() if not stopped else ():
+            if key not in refused and (place not in found or found[place]["result"] is None):
+                found[place] = {"key": key, "lemma": lemmas.texts[key], "result": result}
+        return stopped
+
+    for turn in itertools.count():   # twelve at a time
+        now, again = dict(list(left.items())[:12]), f"{turn + 1}" * bool(turn)
+        if not now or stopped:
+            break
+        answers, _, stopped = named_answers(now, parts, new_file, ask, f"answer-h{again}", names)
+        fine = [(place, v) for place, rows in answers.items() for n, v in enumerate(rows) if v not in rows[:n] and fits_input(*left[place], v)]
+        stopped = stopped or try_out([(place, v, kind) for place, v in fine for kind in ("answer", "worked-out")], f"answer-i{again}")
+        # One input without an answer is enough to leave a function a DRAFT. The answer at one input is often the one at the next, too.
+        lost = {place[0] for place in now if place not in found}
+        left = {place: at for place, at in left.items() if place not in now and place[0] not in lost}
+        known = {name: {str(a["result"]): (a["result"], a["key"][0]) for p, a in found.items()
+                        if p in now and p[0] == name and a["result"] is not None} for name in names}
+        if left and not stopped:
+            tries = [(place, *row) for place in left for row in list(known[place[0]].values())[:4] if fits_input(*left[place], row[0])]
+            stopped = try_out(tries, f"answer-j{again}")
+            left = {place: at for place, at in left.items() if is_open(place)}
+    late = {place[0] for place in places if place not in found} if stopped == "timeout" else set()
+    return found, broken, every, doubts, late
 
 
 # ---------------------------------------------------------------- trying one more ensures
@@ -3590,8 +4730,9 @@ def proposal_lemmas(target, f, clause, cex, req, ens):
     binds = "".join(f"({p} : {Ty(t).antt}) " for p, t in f.params)
     rt = Ty(f.ret)
     imports = ["from Prim.Native.Nat use ◌+◌, ◌-◌"]
+    at = cex["inputs"]
     if has_slice(f):
-        imports.append("from native.List use length, take, drop")
+        imports.append("from native.List use length, take, drop" + ", length-replicate" * holds_long(at))
     imports += [f"abbrev couplet-extra : {binds}(result : {rt.antt}) → Type 0",
                 f"couplet-extra {args} result = {clause}"]
     trial = Lemmas(target, [f], imports)
@@ -3603,27 +4744,25 @@ def proposal_lemmas(target, f, clause, cex, req, ens):
         trial.add(("maximal", f.name), head + "omega (pr res_s (omega hs) (grind (hs)), "
                                                "ps res_r (omega hr) (grind (hr)))")
 
-    at = cex["inputs"]
-    actual = " ".join(literal_args(f, at))
-    unfold = "unfolding replicate\n" if has_slice(f) else ""
+    actual, unfold = " ".join(literal_args(f, at)), unfold_line(f, at=at)
     r, s = (rt.literal(cex[k]) for k in ("r", "s"))
     trial.add(("exclude", f.name),
               f"pub couplet-exclude : couplet-extra {actual} ({r}) → couplet-extra {actual} ({s}) → ⊥\n"
-              f"{unfold}couplet-exclude pr ps = grind (pr, ps)")
+              f"{unfold}couplet-exclude pr ps = {grind_with(at, ['pr', 'ps'])}")
 
     # Look for an answer that still passes, too. A clause nothing can meet also rules out the loose pair.
     values = [cex["r"], cex["s"]]
     if rt.bound:
         for v in at.values():
-            n = len(v) if isinstance(v, list) else v
-            if type(n) is int and fits(f.ret, n) and n not in values:
+            n = size(v) if isinstance(v, (list, Long)) else v
+            if type(n) is int and fits(f.ret, n, f.usize_bits) and n not in values:
                 values.append(n)
     for i, value in enumerate(values):
         literal = rt.literal(value)
         trial.add(("live", f.name, i),
                   f"pub couplet-live{i} {{𝓁}} : {ctx(f)} → ({ens_name(f)} ct cc {actual} ({literal})) × "
                   f"(couplet-extra {actual} ({literal}))\n"
-                  f"{unfold}couplet-live{i} ct cc = ({proof_of(ens)}, grind)")
+                  f"{unfold}couplet-live{i} ct cc = ({proof_of(ens, grind_with(at))}, {grind_with(at)})")
     return trial, values
 
 
@@ -3632,6 +4771,8 @@ def check_proposal(target, f, clause, entry, req, ens, run_all, run):
     result = {"ensures": clause, "case": "unknown", "uniqueness": "unknown"}
     if f.refs or f.returns_ref:
         return dict(result, why=NO_REFS)
+    if shut := not_plain(f):
+        return dict(result, why=f"strengthen can't take {an(shut)} yet")
     if entry["verdict"] != "loose":
         return dict(result, why="no confirmed loose case to retry")
     trial, values = proposal_lemmas(target, f, clause, entry["counterexample"], req, ens)
@@ -3729,13 +4870,17 @@ def typed_value(text, rust):
         shown = typed_parts(m[2] or "") if m else []
         values = [typed_value(part, t) for part, (_, t) in zip(shown, fields or [])]
         return [m[1], *values] if fields is not None and len(shown) == len(fields) and None not in values else None
+    if rust in STRUCTS and not ty.fields:
+        return {} if text == rust else None
     around = "[]" if ty.item else "()" if is_tuple(dict(ty.fields)) else "{}"
     if not (text.startswith(around[0]) and text.endswith(around[1])):
         return None
-    shown = typed_parts(text[1:-1])
-    if ty.item:
-        values = [typed_value(part, ty.item) for part in shown]
+    if ty.item:   # also [0; 32], or [1, 0 (31 times)]
+        same = re.fullmatch(r"\[(.*);\s*([0-9]{1,4})\s*\]", text, re.S)
+        parts = [same] if same else [re.fullmatch(r"(.*?)(?:\s*\(([0-9]{1,4}) times\))?", part, re.S) for part in typed_parts(text[1:-1])]
+        values = [value for part in parts for value in [typed_value(part[1], ty.item)] * int(part[2] or 1)]
         return values if None not in values and ty.length in (None, len(values)) else None
+    shown = typed_parts(text[1:-1])
     if around == "{}":
         names = [part.split(":", 1)[0].strip() for part in shown if ":" in part]
         if sorted(names) != sorted(name for name, _ in ty.fields) or len(names) != len(shown):
@@ -3754,7 +4899,8 @@ def wanted_values(f, wanted):
         found = {name: typed_value(given[name], t) for name, t in places}
         for name, t in places:
             if found[name] is None or not fits(t, found[name], f.usize_bits):
-                raise CoupletError(f"couplet: {name} is a {t}, and {given[name]} isn't one that Couplet can use. Write it as the card does.")
+                short = f", with no list longer than {SLICE_LIMIT}" * any(Ty(p).item and Ty(p).length is None for p in parts_of(t))
+                raise CoupletError(f"couplet: {name} is {an(t)}, and {given[name]} isn't one that Couplet can use. Write it as the card does{short}.")
         return found
 
     values = {}
@@ -4140,7 +5286,8 @@ def first_antt_error(failed, log_path):
 def check_keep(target, f, text, req, ens, run_all, run, copy):
     """Two proofs, or the kept part is refused: any two allowed results agree on it, and it does depend on the
     result."""
-    if err := keep_text_error(text) or (NO_REFS if f.refs or f.returns_ref else None):
+    shut = not_plain(f)
+    if err := keep_text_error(text) or (NO_REFS if f.refs or f.returns_ref else None) or shut and f"--keep can't take {an(shut)} yet":
         return {"ok": False, "why": err}
     text = text.strip()
     if err := keep_param_error(f, text):
@@ -4155,7 +5302,7 @@ def check_keep(target, f, text, req, ens, run_all, run, copy):
                        f"abbrev couplet-kept-{i} : {binds}(result : {Ty(f.ret).antt}) → {ty}\n{lhs} = {text}")
     failed, broken = run_all(type_trial, type_label)
     if broken == "timeout":
-        return {"ok": False, "why": "over the 10 minute limit for one crate"}
+        return {"ok": False, "why": out_of_time()}
     kept_type = None if broken else next((ty for i, ty in enumerate(KEEP_TYPES)
                                           if ("keep-type", f.name, i) not in failed), None)
     if kept_type is None:
@@ -4183,7 +5330,7 @@ def check_keep(target, f, text, req, ens, run_all, run, copy):
         trial.add(("varies", f.name, k), varies_lemma(f, at, r, s, req, kept_type, k))
     failed, broken = run_all(trial, trial_label)
     if broken == "timeout":
-        return {"ok": False, "why": "over the 10 minute limit for one crate"}
+        return {"ok": False, "why": out_of_time()}
     if broken:
         return {"ok": False, "why": "couldn't check the kept part: " + first_antt_error(failed, copy / f"couplet-{trial_label}.log")}
 
@@ -4204,7 +5351,7 @@ def check_keep(target, f, text, req, ens, run_all, run, copy):
     final_keep.add(("varies", f.name, won_varies), varies_lemma(f, at, r, s, req, kept_type, won_varies))
     ok, output, _, _ = run(final_keep, f"keep-final-{f.cname}")
     if not ok:
-        why = ("over the 10 minute limit for one crate" if output.startswith("TIMEOUT")
+        why = (out_of_time() if output.startswith("TIMEOUT")
                else "the final build for the kept part failed")
         return {"ok": False, "why": why}
     return {"ok": True, "keep": text, "type": kept_type, "strategy": won_kept[1]}
@@ -4215,11 +5362,13 @@ def check_keep(target, f, text, req, ens, run_all, run, copy):
 def asker(copy, target, log):
     """(run, collect_errors) for one copy. Each puts a file of lemmas in it and builds it."""
     couplet_file = copy / "proofs" / "Couplet.antt"
-    deadline = time.time() + CRATE_LIMIT
+    deadline, usual = time.time() + CRATE_LIMIT, []
 
-    def run(lemmas, label):
+    def run(lemmas, label, bonus=0):
         couplet_file.write_text(lemmas.text)
-        ok, output, secs = build(copy, target, deadline - time.time())
+        ok, output, secs = build(copy, target, (deadline - time.time()) * (0.3 if bonus else 1))
+        if not bonus:
+            usual.append(secs)
         log(f"  {label}: {'ok' if ok else 'refused'} in {secs:.0f} s")
         (copy / f"couplet-{label}.log").write_text(output)
         (copy / f"couplet-{label}.antt").write_text(lemmas.text)
@@ -4227,12 +5376,16 @@ def asker(copy, target, log):
         outside = [e for e in errors if not e[0].endswith("Couplet.antt")]
         return ok, output, errors, outside
 
-    def collect_errors(lemmas, label):
+    def collect_errors(lemmas, label, bonus=0):
         """One wrong lemma fails the whole build, so work out which ones AnTT refused. If its errors don't add up,
-        Couplet uses none of them."""
+        Couplet uses none of them. A bonus is a question that nothing else depends on. It stops where it could take the time that
+        the others need, because without the last build the whole crate is a DRAFT. The number says how many builds of the usual
+        length that is."""
         failed, round_ = {}, 1
         while True:
-            ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}")
+            if bonus and deadline - time.time() < bonus * sum(usual) / max(len(usual), 1):
+                return failed, "timeout"
+            ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}", bonus)
             if output.startswith("TIMEOUT"):
                 return failed, "timeout"
             if outside:
@@ -4285,10 +5438,16 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     except (ValueError, IndexError) as error:
         return {"crate": str(module_path(crate_dir)), "target": target, "functions": [],
                 "error": f"couldn't read the source ({error})"}
-    copy_differs, gives_up = asks_where(crate_dir), asks_where(crate_dir, GIVES_UP, GIVES_UP)
+    copy_differs, below = asks_where(crate_dir), crates_in_build(crate_dir)
+    code = None if isinstance(below, str) else code_of(below)
+    gives_up = code is None or may_give_up(below, code)
+    INSIDE.clear()
+    INSIDE.update(what_is_inside(code or []))
+    all_total = total_on_top(strip_comments(root.read_text()))
     for f in functions:
         f.skip = f.skip or copy_differs
-        f.gives_result = f.total and not gives_up
+        f.total = f.total or all_total and f.by_crate
+        f.gives_result = f.total and not gives_up and (f.skip is not None or not roomless(f))
     if only is not None:
         named = [f for f in functions if f.name == only]
         if len(named) != 1:
@@ -4297,6 +5456,12 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         functions = named
     if among is not None:
         functions = [f for f in functions if among is True or f.name in among]
+        for f in functions:
+            if not f.skip and (shut := not_plain(f)):
+                f.skip = f"Couplet can't make {an(shut)} to try things with: " + (
+                    "it hides its insides" if is_hidden(shut) else "its ghost field wants a proof")
+    if wanted is not None and not functions[0].skip and (shut := not_plain(functions[0])):
+        functions[0].skip = f"`couplet read` can't take {an(shut)} yet: " + ("it hides its insides" if is_hidden(shut) else "it has a ghost field")
     checked = [f for f in functions if not f.skip]
     results = {f.name: {"function": f.name, "verdict": "unknown", "reason": "unsupported",
                         "why": "not checked: " + f.skip} for f in functions if f.skip}
@@ -4334,16 +5499,34 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     orig_texts = {}
     probe_round = 0
     while True:
-        type_info = write_type_checks(copy, checked, orig_texts)
+        ask_about = lambda f: to_ask(f, insides=among is None and not SKIM)
+        type_info = write_type_checks(copy, checked, orig_texts, ask_about)
         type_imports = [data["import"] for data in type_info.values() if not SKIM]   # private, so not to be seen from next door
-        lemmas = Lemmas(crate_name, checked, type_imports=type_imports)
+        about_types = [(n, ask, data["prefix"]) for data in type_info.values() for ask, n in data["asks"].items()]
+        about_imports = list(dict.fromkeys(line for n, ask, prefix in about_types for line in ask_imports(n, ask, crate_name, prefix)))
+        lemmas = Lemmas(crate_name, checked, about_imports, type_imports=type_imports)
+        for n, ask, _ in about_types:   # in front, since AnTT stops at so many errors
+            if ask[0] == "named":
+                lemmas.add(ask, ask_lemma(n, ask))
         for f in checked:
             probe_lemmas(f, lemmas)
         label = "probe" if probe_round == 0 else f"probe{probe_round + 1}"
         ok, output, errors, outside = run(lemmas, label)
         bad_types, bad_files = type_check_failures(output, type_info, lemmas) if not ok else (set(), set())
-        if bad_types or bad_files:
-            dropped = set()
+        more = wants_more(output, lemmas) if not ok else {}
+        for key, what in more.items():
+            GIVEN.setdefault(key, []).append(what)
+        bad_asks = {ask for rel, ask in bad_types if isinstance(ask, tuple) and rel not in bad_files and not (ask[0] == "named" and ask[1] in more)}
+        go_dim({key for kind, key in bad_asks if kind in ("shows", "named")})
+        bad_types, dropped = {(rel, ty) for rel, ty in bad_types if not isinstance(ty, tuple)}, set()
+        for f in checked:
+            other = next((key for kind, key in ask_about(f) if ("named", key) in bad_asks), None)   # not for a hidden one, which is dim now
+            if other or {("contract", f), ("block", (f.file, f.block))} & bad_asks:
+                results[f.name] = {"function": f.name, "verdict": "unknown", "reason": "unsupported",
+                                   "why": f"not checked: AnTT says {NAMED[other][1]} isn't the {other[1]} Couplet read" if other else
+                                   f"not checked: Rattle doesn't call its contract {f.cname}, and Couplet can't tell which one it is"}
+                dropped.add(f.name)
+        if bad_types or bad_files or dropped:
             # A wrong type also spoils the signatures that use it, so the types go first.
             for rel, ty in sorted(bad_types, key=lambda b: (isinstance(b[1], Function), str(b[0]), getattr(b[1], "name", b[1]))):
                 whole = isinstance(ty, Function)
@@ -4368,9 +5551,9 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                     write_type_checks(copy, checked, orig_texts)
                     report["functions"] = [results[f.name] for f in functions]
                     return report
-                probe_round += 1
-                continue
-        break
+        if not dropped and not bad_asks and not more:
+            break
+        probe_round += 1
     # The probes are wrong on purpose, so AnTT must refuse them. A passing build means that this crate's
     # proofs aren't checked (as with `proved = False`), and then no lemma would mean anything.
     if outside or output.startswith("TIMEOUT") or ok:
@@ -4378,7 +5561,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                   f"bazel build //{module_path(crate_dir)}:{target}" if in_checkout(crate_dir) else
                   "cargo-rattle prove" if read_manifest(crate_dir) else f"tail {copy / f'couplet-{label}.log'}")
         why = (f"the crate doesn't build; see why with: {try_it}" if outside else
-               "over the 10 minute limit for one crate" if not ok else
+               out_of_time() if not ok else
                "its proofs aren't checked (the deliberately wrong probes passed)")
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
@@ -4433,6 +5616,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             if broken or ("steady", f.name) in failed and ("steady-grind", f.name) in failed:
                 results[f.name] = {"function": f.name, "verdict": "unknown", "reason": "unsupported",
                                    "why": "requires may depend on a value after the call, so Couplet can't tell which inputs are allowed"}
+        if SKIM:   # Hunt adds clauses to the copy, at the places that Couplet read. So the questions inside `impl` blocks go again
+            write_type_checks(copy, checked, orig_texts)
         report["functions"] = list(results.values())
         report["read"] = {f.name: (f, shapes[f.name], cases[f.name]) for f in checked if f.name not in results}
         return report
@@ -4440,15 +5625,20 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     # 2. The real questions, all in one build. Can requires be met? Can ensures? Is there at most one result?
     check_structs = used_structs(checked)
     tried_inputs = {f.name: sample_inputs(f) for f in checked}   # a lemma's number is its place in this list
-    lemmas = Lemmas(crate_name, checked, type_imports=type_imports)
+    lemmas = Lemmas(crate_name, checked, about_imports, type_imports=type_imports)
+    about_types = [about for about in about_types if about[1][0] != "block"]   # an import line says all about those
+    for n, ask, _ in about_types:
+        lemmas.add(ask, ask_lemma(n, ask))
     for name in check_structs:
         lemmas.add(("fields", name), fields_lemma(name))
+    for name in sorted({t for f in checked for t in modeled_in(f)}):
+        lemmas.add(("lone", name), lone_lemma(name))
     for f in checked:
         req, ens, shape = shapes[f.name]
-        if not is_unit(req):
+        if not is_unit(req) or guarded(f) and not SKIM:
             lemmas.add(("vacuous", f.name), vacuous_lemma(f))
             lemmas.add(("vacuous-grind", f.name), vacuous_lemma(f, grind=True))
-        for k, inputs in enumerate(tried_inputs[f.name]):
+        for k, inputs in enumerate(tried_inputs[f.name] if not (guarded(f) and SKIM) else ()):   # from next door, Rattle doesn't tell which ones exist
             lemmas.add(("impossible", f.name, k), impossible_lemma(f, inputs, req, k))
         if late_params(f) and f.has_requires:
             lemmas.add(("steady", f.name), steady_lemma(f))
@@ -4463,8 +5653,10 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             lemmas.add(("unique-leibniz", f.name), leibniz)
     failed, broken = run_all(lemmas, "check")
     proved = set() if broken else {r[2] for r in lemmas.ranges if r[2] not in failed}
+    unclear = {ask for _, ask, _ in about_types if ask not in proved}
+    go_dim([key for _, key in unclear])
     bad_structs = {name for name in check_structs if ("fields", name) not in proved}
-    bad_fields = lambda f: [s for s in f.used_structs if s in bad_structs]
+    bad_fields = lambda f: [s for s in used_structs([f]) if s in bad_structs] + [key[1] for kind, key in to_ask(f, insides=False) if (kind, key) in unclear]
     steady = {f.name: [k for k in (("steady", f.name), ("steady-grind", f.name)) if k in proved][:1] for f in checked
               if late_params(f) and f.has_requires}
 
@@ -4472,6 +5664,9 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     candidates, sources = {}, {}   # the pairs to try, and where each one comes from
     for f in checked:
         if bad_fields(f):
+            continue
+        if SKIM and any(p in GHOSTS for t in f.types for p in parts_of(t)):   # nor what comes back
+            candidates[f.name], sources[f.name] = [], []
             continue
         req, found = shapes[f.name][0], []
         for key in [("unique", f.name), ("unique-split", f.name)]:
@@ -4501,27 +5696,59 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         if not any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind", "unique-leibniz")):
             for k, cex in enumerate(candidates[f.name]):
                 confirm.add(("confirm", f.name, k), confirm_lemma(f, cex, req, ens, k))
-    confirmed = set()
+    confirmed, bad = set(), {}
     if confirm.ranges:
         bad, broken = run_all(confirm, "confirm")
         if not broken:
             confirmed = {r[2] for r in confirm.ranges if r[2] not in bad}
+    confirm_texts = {key: confirm.texts[key] for key in confirmed}
 
-    # 3b. Still undecided? Try the saved attempts, if there are any. Anyone can suggest a proof, but only AnTT's
+    def undecided():
+        return [f for f in checked if not SKIM and not bad_fields(f)
+                and not any((kind, f.name) in proved for kind in ("vacuous", "vacuous-grind", "unique", "unique-split", "unique-grind", "unique-leibniz"))
+                and not any(k[0] == "impossible" and k[1] == f.name for k in proved)
+                and not any(k[1] == f.name for k in confirmed)]
+
+    # 3a. Still undecided? Then look for a pair right beside an answer that grind names.
+    # Keep trying saved proofs even if a new pair passes AnTT. Its bodies can still fail.
+    try_saved = undecided()
+    more_imports, hurried = [], set()
+    if not broken and (left := [f for f in try_saved if steady.get(f.name) != []]):
+        def told(f, *kinds):
+            return [block for kind in kinds for block in failed.get((kind, f.name), [])]
+        # A refusal of uniqueness names an input where grind has no reason to think that there is only one answer.
+        where = {f.name: [at for refusals, most in [(told(f, "unique", "unique-split", "unique-grind"), 2), (told(f, "vacuous", "vacuous-grind"), 3)]
+                          for at in allowed_inputs(f, all_said(cases[f.name], results=False), refusals, cases=cases[f.name], long=True)[:most]] for f in left}
+        where = {name: [at for k, at in enumerate(found) if at not in found[:k]][:4] for name, found in where.items()}
+        heard = {f.name: [block for key, blocks in [*bad.items(), *failed.items()] if key[1] == f.name for block in blocks] for f in left}
+        def look(left, where, **more):
+            def ask(lemmas, label):
+                failed, broken = collect_errors(lemmas, label, bonus=10)
+                hurried.update(f.name for f in left if broken == "timeout")
+                return failed, broken
+            found, imports = nearby_pairs(left, where, shapes, heard, candidates, lambda more: Lemmas(crate_name, checked, more), ask, **more)
+            for name, (cex, text) in found.items():
+                key = ("confirm", name, len(candidates[name]))
+                candidates[name].append(cex)
+                sources[name].append("an answer next to one that grind named")
+                confirmed.add(key)
+                confirm_texts[key] = text
+            more_imports.extend(name for name in imports if found and name not in more_imports)
+        look(left, where)
+        if left := [f for f in left if f in undecided()]:
+            edges = {f.name: [at for at in edge_inputs(f, f"{f.clauses_text} {shapes[f.name][1]}") if at not in where[f.name]] for f in left}
+            look(left, edges, labels=("edges", "edge"), only_result=True)
+
+    # 3b. Try the saved attempts, if there are any. Anyone can suggest a proof, but only AnTT's
     # answer counts.
     attempts, attempt_cex, accepted = {}, {}, set()
-    undecided = [f for f in checked
-                 if not SKIM and not bad_fields(f)
-                 and not any((kind, f.name) in proved for kind in ("vacuous", "vacuous-grind", "unique", "unique-split", "unique-grind", "unique-leibniz"))
-                 and not any(k[0] == "impossible" and k[1] == f.name for k in proved)
-                 and not any(k[1] == f.name for k in confirmed)]
-    for f in undecided:
+    for f in try_saved:
         for n, a in enumerate(load_attempts(crate_dir, f), 1):
             if a["refused_before_build"]:
                 log_attempt(crate_dir, f, n, a, "refused before building: " + a["refused_before_build"])
                 continue
             attempts[(f, n)] = a
-    imports = sorted({i for a in attempts.values() for i in a.get("imports", [])})
+    imports = sorted({i for a in attempts.values() for i in a.get("imports", [])}) + more_imports
     if attempts:
         trial = Lemmas(crate_name, checked, imports)
         for (f, n), a in attempts.items():
@@ -4551,7 +5778,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     allowed, allowed_broken = {}, None
     first, inside = {}, {}   # where each function's new inputs start, and the specs that a proof about them may look inside
     for f in found_tight:
-        if is_unit(shapes[f.name][0]) and not f.has_requires:
+        if is_unit(shapes[f.name][0]) and not f.has_requires and (SKIM or not guarded(f)):
             continue
         refusals = failed.get(("vacuous", f.name), []) + failed.get(("vacuous-grind", f.name), [])
         first[f.name], inside[f.name] = len(tried_inputs[f.name]), ""
@@ -4595,13 +5822,15 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         places.update({(f.name, k): (f, at, k == shown) for k, at in enumerate(inputs) if at not in inputs[k + 1:]})
     refusals = {(name, k): list(failed.get(("impossible", name, k), [])) for name, k in places}
     imports += USIZE_IMPORTS + EVERY_IMPORTS
-    settled, settle_broken, every, doubts = ({}, None, {}, {}) if SKIM else settle_inputs(
-        places, names, refusals, shapes, lambda: Lemmas(crate_name, checked, imports), run_all, cases=cases)
+    settled, settle_broken, every, doubts, late = ({}, None, {}, {}, set()) if SKIM else settle_inputs(
+        places, names, refusals, shapes, lambda: Lemmas(crate_name, checked, imports), run_all, cases=cases,
+        ask=lambda lemmas, label: collect_errors(lemmas, label, bonus=4))
+    hurried |= late
 
     # 4. Decide. A contract nobody can meet is caught before ONE-LINER, because "at most one result" is true of it too.
     # Then build once more with only the winning proofs. If that fails, every verdict here becomes DRAFT.
-    final = Lemmas(crate_name, checked, imports, type_imports=type_imports)
-    keep = {}
+    final = Lemmas(crate_name, checked, about_imports + imports, type_imports=type_imports)
+    keep, by_rattle = {}, set()
     for f in checked:
         req, ens, shape = shapes[f.name]
         both_full = probe_is_full(types.get(("probe-req", f.name))) and probe_is_full(types.get(("probe-ens", f.name)))
@@ -4613,11 +5842,15 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         grind_name = "grind (for bool)" if bools and not has_slice(f) else "grind"
         impossible = [k for k in proved if k[0] == "impossible" and k[1] == f.name]
         bad_struct = bad_fields(f)
+        dim = next((t for t in parts_of(f.ret) if t in DIM), None)
+        half_seen = dim and f"a contract may not see everything in {an(dim)}, so it can't say which one comes back"
         if bad_struct:
             s = bad_struct[0]
             reason = interrupted.get(f.name, "build")
             if reason == "timeout":
-                why = "over the 10 minute limit for one crate"
+                why = out_of_time()
+            elif s not in bad_structs:
+                why = f"AnTT didn't confirm that {s} is the type Couplet read"
             else:
                 blocks = failed.get(("fields", s), [])
                 detail = blocks[0].split("\n")[0][:120] if blocks else "AnTT didn't confirm its field list"
@@ -4631,7 +5864,9 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             keep[f.name] = []
         elif ("vacuous", f.name) in proved or ("vacuous-grind", f.name) in proved:
             kind, tactic = ("vacuous", "omega") if ("vacuous", f.name) in proved else ("vacuous-grind", "grind")
-            entry.update(verdict="impossible", strategy=tactic, why="requires is contradictory: no input is allowed")
+            entry.update(verdict="impossible", strategy=tactic, why="requires is contradictory: no input is allowed" if not guarded(f) else
+                         "no input is allowed: requires and the ghost fields rule out all of them" if f.has_requires else
+                         "no input is allowed: the ghost fields rule out all of them")
             keep[f.name] = [(kind, f.name)]
         elif impossible:
             k = sorted(impossible)[0]
@@ -4676,10 +5911,14 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 reason = interrupted.get(f.name, "undecided")
                 why = unknown_reason(failed, f)
                 if reason == "timeout":
-                    why = "over the 10 minute limit for one crate"
+                    why = out_of_time()
                 elif reason == "build":
                     why = "a proof build failed without a complete answer"
+                elif half_seen:   # says more than the proofs that AnTT refused, and no proof would help
+                    reason, why = "unsupported", half_seen
                 tried = [n for (g, n) in attempts if g is f]
+                if f.name in hurried and reason == "undecided":
+                    why += "; no time was left for a longer look"
                 if tried and reason == "undecided":
                     why += f"; {len(tried)} proof attempt{'s' if len(tried) > 1 else ''} refused (see the attempt log)"
                 entry.update(verdict="unknown", reason=reason, why=why)
@@ -4690,17 +5929,31 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 keep[f.name].append(allowed[f.name][0])   # one is enough
             elif allowed_broken:
                 entry.update(verdict="unknown", reason=allowed_broken,
-                             why="over the 10 minute limit for one crate" if allowed_broken == "timeout"
+                             why=out_of_time() if allowed_broken == "timeout"
                              else "the build that looks for an allowed input failed")
             else:
                 entry.update(verdict="unknown", reason="no_input", allowed_input=None,
-                             why="at most one result passes, but Couplet found no input that requires allows")
+                             why="at most one result passes, but Couplet found no input that " + (
+                                 "requires allows" if not guarded(f) else "requires and the ghost fields allow" if f.has_requires else "the ghost fields allow"))
         if entry["verdict"] == "tight" and not SKIM:
             mine = [place for place in places if place[0] == f.name and (places[place][2] or f.name not in every)]
-            missing = [place for place in mine if place not in settled]
-            if missing and settle_broken:
+            shut = any(map(hides, f.types))
+            missing = [place for place in mine if place not in settled and not rattle_knows(f, places[place][1])]
+            total = ("Rattle's proof of #[total] doesn't count here: something in this crate, or in one it needs, may end without a result, like "
+                     "a call of out_of_memory, a foreign function or code that Rattle doesn't prove" if gives_up else
+                     f"Rattle's proof of #[total] doesn't count here: the items of {'a list in ' * hides(empty)}{an(empty)} {'may ' * hides(empty)}take no room, "
+                     "so it can be as long as Rust allows"
+                     if (empty := roomless(f)) else "Mark the function #[total] if you can: then Rattle's own proof counts")
+            if alike := next((t for t in modeled_in(f) if ("lone", t) in proved), None):
+                entry.update(verdict="unknown", reason="unsupported", why=f"to a contract every {alike} looks the same, so it can't say which one comes back")
+            elif half_seen:
+                entry.update(verdict="unknown", reason="unsupported", why=half_seen)
+            elif not tried_inputs[f.name]:
+                entry.update(verdict="unknown", reason="no_answer",
+                             why=f"at most one result passes, but Couplet has no input to try: it can't write down {an(next((t for p in f.types for t in parts_of(p) if is_hidden(t)), 'value'))}")
+            elif missing and settle_broken:
                 entry.update(verdict="unknown", reason=settle_broken,
-                             why="over the 10 minute limit for one crate" if settle_broken == "timeout"
+                             why=out_of_time() if settle_broken == "timeout"
                              else "the build that looks for a result that passes failed")
             elif f.name not in every and (far := out_of_reach(f, doubts[f.name], cases[f.name])):
                 entry.update(verdict="unknown", reason="no_answer",
@@ -4708,25 +5961,42 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             elif missing:
                 at = places[missing[0]][1]
                 entry.update(verdict="unknown", reason="no_answer", example=at,
-                             why="at most one result passes, but Couplet found no result that does at " + shown_inputs(shown_at(f, at)))
+                             why="at most one result passes, but Couplet found no result that does at " + shown_inputs(shown_at(f, at))
+                             + "; no time was left for a longer look" * (f.name in hurried) + f". {total}" * (shut and f.total and not f.gives_result)
+                             + TOO_LONG * rattle_knows(f, {}))   # it would be enough there, if the numbers were smaller
+            elif shut and f.gives_result:
+                by_rattle.add(f.name)
+                keep[f.name] += [settled[place]["key"] for place in mine if place in settled] + [*every.get(f.name, {}).get("proofs", {})]
+                if shown := [settled[place]["result"] for place in mine if places[place][2] and place in settled]:
+                    entry["answer"] = {"inputs": next(places[place][1] for place in mine if places[place][2]), "result": shown[0]}
+            elif hides(f.ret):
+                # AnTT knows what a contract sees of such a result. Whether a real value looks like that, only a body can show.
+                entry.update(verdict="unknown", reason="no_answer",
+                             why=f"at most one result passes, but Couplet can't tell if there is one: it can't make {an(next(t for t in parts_of(f.ret) if is_hidden(t)))}. " + total)
             elif f.name not in every and not f.gives_result and not has_first_types(f):
                 # A few inputs say little about an enum or a list of anything. So for those, someone has to prove it for all.
                 entry.update(verdict="unknown", reason="no_answer",
-                             why="at most one result passes, but AnTT couldn't prove that one does at every allowed input. " + (
-                                 "Rattle's proof of #[total] doesn't count here: this crate, or one it needs, has a word like "
-                                 "out_of_memory in its code, and a body that runs out of memory gives no result" if gives_up else
-                                 "Mark the function #[total] if you can: then Rattle's own proof counts"))
+                             why="at most one result passes, but AnTT couldn't prove that one does at every allowed input. " + total)
             else:
                 entry["answer"], = [{"inputs": places[place][1], "result": settled[place]["result"]}
                                     for place in mine if places[place][2]]
                 keep[f.name] += [settled[place]["key"] for place in mine] + [*every.get(f.name, {}).get("proofs", {})]
+                if f.gives_result and f.name not in every:
+                    by_rattle.add(f.name)
         if entry["verdict"] != "unknown":
             keep[f.name] += steady.get(f.name, [])
         if entry["verdict"] in ("tight", "loose"):
             entry["existence"] = ("total and verified; " if f.total else "") + (
+                "a result exists for every allowed input" + BY_RATTLE if f.name in by_rattle else
                 "a result exists for every allowed input" + SHORT_LISTS * every[f.name]["short"] if f.name in every and entry["verdict"] == "tight" else
                 "a result confirmed at every allowed input tried, other inputs weren't checked" if entry["verdict"] == "tight"
                 else "not refuted at sample inputs")
+            if modeled := modeled_in(f):
+                entry["as_modeled"] = modeled
+            if entry["verdict"] == "loose" and (made := sorted({p for _, t in f.params for p in parts_of(t) if p in PRIVATE})):
+                entry["made_inside"] = made
+            if entry["verdict"] == "loose" and any(too_big(t, entry["counterexample"]["inputs"][p], f.usize_bits) for p, t in f.params):
+                entry["too_big"] = True
         entry["strategies"] = {
             "omega": "proved" if ("unique", f.name) in proved else "not proved",
             "split ⊎ + omega": ("proved" if ("unique-split", f.name) in proved else "not proved")
@@ -4745,6 +6015,9 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
 
     settled_texts = {a["key"]: a["lemma"] for a in settled.values()}
     settled_texts.update(proof for a in every.values() for proof in a["proofs"].items())
+    for n, ask, _ in about_types:
+        if ask in proved:
+            final.add(ask, ask_lemma(n, ask))
     for name in check_structs:
         if name not in bad_structs:
             final.add(("fields", name), fields_lemma(name))
@@ -4771,7 +6044,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             elif kind == "unique-leibniz":
                 final.add(key, unique_leibniz(f, ens, req))
             elif kind == "confirm":
-                final.add(key, confirm_lemma(f, candidates[f.name][key[2]], req, ens, key[2]))
+                final.add(key, confirm_texts[key])
             elif kind == "attempt":
                 final.add(key, attempt_texts[key])
             elif key in settled_texts:
@@ -4784,7 +6057,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 log_attempt(crate_dir, f, key[2], attempts[(f, key[2])],
                             "final build passed: verdict stands" if ok else "final build FAILED: verdict dropped")
     if not ok:
-        why = ("over the 10 minute limit for one crate" if output.startswith("TIMEOUT")
+        why = (out_of_time() if output.startswith("TIMEOUT")
                else "the final build of the winning proofs failed")
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown", "why": why,
@@ -4806,7 +6079,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 entry = results[f.name]
                 key = ("full", f.name)
                 if full_broken == "timeout":
-                    text, err = None, "over the 10 minute limit for one crate"
+                    text, err = None, out_of_time()
                 elif full_broken:
                     text, err = None, "the full-contract build failed"
                 elif not full_failed.get(key):
@@ -4824,7 +6097,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             entry = results[f.name]
             if entry["verdict"] != "loose":
                 continue
-            bodies = build_witness(crate_dir, target, root, f, entry["counterexample"], log)
+            inside = re.search(r"^unfolding (.+)$", final.texts.get(keep[f.name][0], ""), re.MULTILINE)   # what AnTT had to look into
+            bodies = build_witness(crate_dir, target, root, f, entry["counterexample"], log, inside[1] if inside else "")
             if sorted(bodies.values()) != ["accepted", "accepted"]:
                 entry.update(verdict="unknown", reason="build", why="Rattle couldn't verify both witness bodies")
             if witness:
@@ -4859,11 +6133,19 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     return report
 
 
+class Said(str):
+    """A value that the report has in words, like `Full` or `[0; 137438953441]`. In a list it's an item, not the name of an enum's case."""
+
+
 def shown(rust, value):
     """A value as the report has it: a signed number is a number, and a char or a text stands there as in Rust, quotes and all."""
     ty = Ty(rust)
-    if value is None or rust in SIGNED or rust in TEXTS or rust == "char":
-        return None if value is None else int(ty.show(value)) if rust in SIGNED else ty.show(value)
+    if value is None or rust in SIGNED or rust in TEXTS or rust == "char" or is_hidden(rust):
+        return None if value is None else int(ty.show(value)) if rust in SIGNED else Said(ty.show(value))
+    if rust in STRUCTS and not ty.fields:   # `Full`, since `()` would be another value
+        return Said(rust)
+    if isinstance(value, Long):
+        return Said(f"[{show_value(shown(ty.item, value.item))}; {value.count}]")
     if ty.fields is not None:
         return {name: shown(t, value[name]) for name, t in ty.fields}
     if ty.variants:
@@ -4901,7 +6183,7 @@ def unknown_reason(failed, f):
     text = " ".join(blocks)
     if "limit" in text:
         return "a tactic hit its step limit"
-    if "does not follow" in text:
+    if "does not follow" in text or "does not read the" in text:   # the second: a type or a goal that `omega` can't use
         return "omega and grind found no proof, and no counterexample they printed held up"
     if blocks:
         return "AnTT refused the lemma: " + blocks[0].split("\n")[0][:120]
@@ -4939,7 +6221,7 @@ def has_other_clauses(f):
     """Whether a contract says more than its requires and ensures, like `panics_only_if { ... }`."""
     text, i = f.clauses_text, 0
     while (start := text.find("{", i)) >= 0:
-        word = CLAUSE_HEAD.search(text[i:start])
+        word = clause_before(text[i:start])
         if not word or word[1] not in ("requires", "ensures"):
             return True
         i = matching_close(text, start, "{", "}") + 1
@@ -5010,24 +6292,25 @@ def items_of(text):
     return found
 
 
-def uses_in(text, file="", module=()):
-    """The `use` lines of a file, name by name: `pub use a::{b, c as d};` gives `a::b` and `a::c as d`. For each one: the file, the text,
-    whether it's public, the module where it stands, its path from the crate's root, and its attributes and the `mod` blocks around it,
-    with "in a macro" for a line in one."""
-    def each(tree, before=""):
-        for part in split_top(tree, ","):
-            if "{" in part:
-                yield from each(part[part.index("{") + 1:part.rfind("}")], before + part[:part.index("{")])
-            elif part:
-                yield re.sub(r"\s*::\s*", "::", " ".join((before + part).split()))
+def use_leaves(tree, before=""):
+    """The names in a `use`, one by one and each with its path: `a::{b, c as d}` gives `a::b` and `a::c as d`."""
+    for part in split_top(tree, ","):
+        if "{" in part:
+            yield from use_leaves(part[part.index("{") + 1:part.rfind("}")], before + part[:part.index("{")])
+        elif part:
+            yield re.sub(r"\s*::\s*", "::", " ".join((before + part).split()))
 
+
+def uses_in(text, file="", module=()):
+    """The `use` lines of a file, name by name. For each one: the file, the text, whether it's public, the module where it stands, its path
+    from the crate's root, and its attributes and the `mod` blocks around it, with "in a macro" for a line in one."""
     blocks = [(m.start(), matching_close(text, m.end() - 1, "{", "}"), m) for m in re.finditer(r"(?:\bpub\s+)?\bmod\s+(\w+)\s*\{", text)]
     for m in re.finditer(r"(\bpub\s+)?\buse\b(?!\s*<)([^;]*)", text):   # `-> impl Copy + use<'a>` is no such line
         around = [block for start, end, block in blocks if start < m.start() < end]
         place = (*module, *(block[1] for block in around))
         about = [" ".join(attributes_above(text, one.start())[0]) for one in (m, *around)] + [block[0] for block in around]
         about += ["in a macro"] * (sum(map(bracket_delta, text[:m.start()])) > len(around))
-        for name in each(m[2]):
+        for name in use_leaves(m[2]):
             here, path = place, [word for word in name.split(" as ")[0].split("::") if word != "self"]
             while path[:1] in (["crate"], ["super"]):
                 here, path = here[:-1] if path[0] == "super" else (), path[1:]
@@ -5220,8 +6503,9 @@ class Version:
         report = check_crate(self.dir, log=log, among=names)
         self.read = report.get("read", {})
         self.whys = {e["function"]: e["why"] for e in report["functions"]} | ({name: report["error"] for name in names} if "error" in report else {})
-        called = {rust: f"{self.word}-{name}" for rust, name in STRUCT_NAMES.items()}
-        self.tables = [(STRUCTS, dict(STRUCTS)), (ENUMS, dict(ENUMS)), (STRUCT_NAMES, called), (HOMES, dict(HOMES))]
+        called = {rust: name if rust in NEXT_DOOR else f"{self.word}-{name}" for rust, name in STRUCT_NAMES.items()}   # both share those
+        self.tables = [(STRUCT_NAMES, called), *((table, table.copy()) for table in
+                                                (STRUCTS, ENUMS, CASES, HOMES, WAYS, NEXT_DOOR, HIDDEN, GHOSTS, PRIVATE, DIM))]
 
     def use(self):
         """STRUCTS and the tables beside it hold one crate at a time. Put this one's back, with `old-` or `new-` before each type."""
@@ -5237,8 +6521,8 @@ def names_in(f):
 
 
 def homes_in(f):
-    """The module of each of the crate's own types that a function's signature leads to."""
-    return [(p, HOMES[p][1]) for ty in f.types for p in parts_of(ty) if p in HOMES]
+    """Where each type that a function's signature leads to is defined: a module of the crate, or a crate next door."""
+    return [(p, NEXT_DOOR.get(p) or HOMES[p][1]) for ty in f.types for p in parts_of(ty) if p in NEXT_DOOR or p in HOMES]
 
 
 class Pair:
@@ -5270,7 +6554,7 @@ class Pair:
                 [(plain("new-", texts), inside) for texts, inside in new_rows + [([text], inside) for text, inside in new_results]]:
             self.why = "retyped"
         elif homes != homes_in(g):
-            self.why = "a type in its signature moved to another module, and Couplet doesn't follow a `pub use`"
+            self.why = "a type in its signature comes from another module or crate now, and Couplet doesn't follow a `pub use`"
         self.rows = [(inside, texts, new_texts) for (texts, inside), (new_texts, _) in zip(rows, new_rows)]
         self.results = [(inside, text, new_text) for (text, inside), (new_text, _) in zip(results, new_results)]
 
@@ -5376,7 +6660,7 @@ def pair_copy(old, new):
     if in_checkout(new.dir):
         needs = [f"//{here}/new:{new.target}", f"//{here}/old:{called}"]
         for version in (old, new):
-            shutil.copytree(version.dir, copy / version.word)
+            copy_tree(version.dir, copy / version.word)
             for label in labels_in((build_target(version.dir, version.target) or (0, {}))[1].get("deps", ast.List([]))) or ():
                 needs.append(label if label.startswith(("//", "@")) else f"//{here}/{version.word}:{label.lstrip(':')}")
         build_file = copy / "old" / "BUILD.bazel"
@@ -5392,7 +6676,7 @@ def pair_copy(old, new):
     else:
         crates, old_copy = {"couplet_both": {"path": "."}}, copy / "needs" / called
         for version in (new, old):
-            for k, (name, folder, deps, settings) in enumerate(read_graph(version.dir)):
+            for k, (name, folder, deps, settings) in enumerate(graph_to_prove(version.dir)):
                 name = called if version is old and k == 0 else name
                 needs += deps if k == 0 else []
                 if name not in crates:
@@ -5412,16 +6696,17 @@ def pair_imports(pairs, called):
     """The names the lemmas use: each contract and each type twice, once with `old-` and once with `new-` in front."""
     lines = []
     for word, get in (("new", lambda p: (p.new, p.g)), ("old", lambda p: (p.old, p.f))):
-        names, types = [], set()
+        names, parts = [], set()
         for version, f in map(get, pairs):
             version.use()
             names += [f"{f.cname}-{part} as {f.side}{f.cname}-{part}" for part in ("ensures", "requires")]
-            types |= {Ty(p).antt for ty in f.types for p in parts_of(ty) if p in STRUCTS or p in ENUMS}
+            parts |= {p for ty in f.types for p in parts_of(ty)}
         crate = called if word == "old" else pairs[0].new.target
         lines.append(f"from Rattle.{crate}.contracts use {', '.join(names)}")
-        if types:
-            lines.append(f"from Rattle.{crate}.types use {', '.join(f'{name[4:]} as {name}' for name in sorted(types))}")
-    return lines + part_imports({p for pair in pairs for ty in pair.g.types for p in parts_of(ty)})
+        lines += own_imports(crate, parts, near=False, name=lambda name: f"{name[4:]} as {name}")
+    pairs[0].new.use()
+    parts = {p for pair in pairs for ty in pair.g.types for p in parts_of(ty)}
+    return lines + own_imports("", {p for p in parts if p in NEXT_DOOR}) + part_imports(parts)
 
 
 def compare_pairs(pairs, old, new, log):
@@ -5465,7 +6750,7 @@ def compare_pairs(pairs, old, new, log):
             continue
         failed, broken = collect_errors(file, f"compare-{step + 1}")
         if broken:
-            return {}, "over the 10 minute limit for one crate" if broken == "timeout" else "the two versions don't build together"
+            return {}, out_of_time() if broken == "timeout" else "the two versions don't build together"
         if step == 0 and ("canary",) not in failed:
             return {}, "the crate's proofs aren't checked (a deliberately wrong one passed)"
         for key, (pair, kind, n, what) in asked.items():
@@ -5491,7 +6776,7 @@ def compare_pairs(pairs, old, new, log):
             final.add(key, text)
     ok, output, *_ = run(final, "compare-final") if final.ranges else (True, "")
     if not ok:
-        return {}, "over the 10 minute limit for one crate" if output.startswith("TIMEOUT") else "the final build of the proofs failed"
+        return {}, out_of_time() if output.startswith("TIMEOUT") else "the final build of the proofs failed"
     return found, None
 
 
@@ -5658,7 +6943,7 @@ def has_values(names, value):
 def is_value(rust, value):
     """Whether a value from an attempts file has the shape of this type. AnTT checks its size."""
     ty = Ty(rust)
-    if ty.fields:
+    if ty.fields is not None:
         return has_values(ty.fields, value)
     return valid_bytes(value) if rust == SLICE else not (ty.variants or ty.item) and type(value) is (bool if rust == "bool" else int)
 
@@ -5738,18 +7023,22 @@ def log_attempt(crate_dir, f, n, a, result):
 
 # ---------------------------------------------------------------- witnesses for COUPLET
 
+def open_goals(output, cname):
+    """The goals of this function that Rattle still wants a proof for. It lists them all, but as a rule only the first one with its full name."""
+    found = set(re.findall(rf"\.crate\.needs use ({re.escape(cname)}-[-\w]+)-goal\s*$", output, re.MULTILINE))
+    for block in re.split(r"^(?=error)", output, flags=re.MULTILINE):
+        if block.startswith(f"error: `{cname}` has goals that "):
+            found.update(f"{cname}-{goal}" for goal in re.findall(r"^\s+goal ([-\w]+), line \d+ :", block, re.MULTILINE))
+    return sorted(found)
+
+
 def witness_proof(output, target, f):
     """Rattle names any return goal its default tactic missed. Retry with literal lists unfolded."""
-    pattern = rf"from Rattle\.{re.escape(target)}\.crate\.needs use ({f.cname}-returns[-\w]*)-goal\s*$"
-    goals = sorted(set(re.findall(pattern, output, re.MULTILINE)))
+    goals = [goal for goal in open_goals(output, f.cname) if goal.startswith(f"{f.cname}-returns")]
     if not goals or not has_slice(f):
         return ""
-    proof = "from native.List use replicate\n"
-    for goal in goals:
-        proof += (f"from Rattle.{target}.crate.needs use {goal}-goal\n"
-                  f"pub {goal} {{𝓁}} : {goal}-goal {{𝓁}}\n"
-                  f"unfolding replicate\n{goal} known = grind_qf\n")
-    return proof
+    proof = "from native.List use replicate\n" + "".join(f"from Rattle.{target}.crate.needs use {goal}-goal\n" for goal in goals)   # they all go on top
+    return proof + "".join(f"pub {goal} {{𝓁}} : {goal}-goal {{𝓁}}\nunfolding replicate\n{goal} known = grind_qf\n" for goal in goals)
 
 
 def can_drop(rust):
@@ -5764,13 +7053,13 @@ def can_drop(rust):
 def used_up(expr, rust, depth=0):
     """Statements that take a value apart until nothing is left that can't be dropped."""
     ty = Ty(rust)
-    if can_drop(rust) or not (ty.variants or ty.fields):
+    if can_drop(rust) or not (ty.variants or ty.fields is not None):
         return ""
     arms = []
     for name, fields in [(r, fields) for _, r, fields in ty.variants] if ty.variants else [("" if ty.is_tuple else rust, ty.fields)]:
         names = ["_" if can_drop(t) else f"q{depth}_{i}" for i, (_, t) in enumerate(fields)]
         if not fields:
-            pattern = name
+            pattern = name + " {}" * (rust in STRUCTS)
         elif ty.is_tuple or fields[0][0].startswith("field-"):
             pattern = name + "(" + ", ".join(names) + "," * (len(names) == 1 and ty.is_tuple) + ")"
         else:
@@ -5784,18 +7073,56 @@ def leave_behind(p, rust, old, new):
     if new == old:
         return ""
     if is_open_list(rust):
-        return " ".join(f"{p}[{i}] = {Ty(Ty(rust).item).rust_literal(b)};" for i, (a, b) in enumerate(zip(old, new)) if a != b)
-    literal = Ty(rust).rust_literal(new)
-    return f"*{p} = {literal};" if can_drop(rust) else used_up(f"core::mem::replace({p}, {literal})", rust)
+        return " ".join(put(f"{p}[{i}]", f"&mut {p}[{i}]", Ty(rust).item, b) for i, (a, b) in enumerate(zip(old, new)) if a != b)
+    return put("*" + p, p, rust, new)
 
 
-def build_witness(crate_dir, target, root, f, cex, log):
-    """Two bodies that differ only at the counterexample input: one returns r, one s.
-    If Rattle verifies both, the contract really allows two results there."""
-    EVIDENCE.mkdir(parents=True, exist_ok=True)
+def put(place, reference, rust, value):
+    """The statement that puts this value in a place. What was there has to go somewhere if it can't be dropped."""
+    literal = Ty(rust).rust_literal(value)
+    return f"{place} = {literal};" if can_drop(rust) else used_up(f"core::mem::replace({reference}, {literal})", rust)
+
+
+class Named(list):
+    """The parts of a value that got a name in a pattern. Each name begins with `start`."""
+    def __init__(self, start):
+        super().__init__()
+        self.start = start
+
+
+def unused_start(source):
+    """What the names begin with that Couplet writes into a body. The crate has no name like that, so none of them can hide another."""
+    start = "couplet_"
+    while re.search(rf"\b{start}", source):
+        start += "_"
+    return start
+
+
+def if_same(seen, rust, value, then, named, borrow=False, lent=""):
+    """Code that does `then` if this place holds this value. It uses a pattern, which checks a slice's length and items at once and
+    keeps `len` out of the proof. `named` holds the parts that got a name so far: a pattern can't look into a Vec or a text. `lent` is
+    the place with a `&` in front, if it isn't behind one. Without it, a call like `x.len()` could go to a trait of the crate."""
+    before, lent = len(named), lent or seen
+    if isinstance(value, Long):
+        return f" if {lent}.len() == {value.count} {{{then} }}"   # what's in the list doesn't matter then. Rattle says if that's right
+    if rust in TEXTS:
+        seen, pattern = lent + ".as_bytes()", str(value)
+    elif rust.startswith("Vec<"):
+        seen, pattern = lent + ".as_slice()", Ty(f"[{Ty(rust).item}]").rust_literal(value, named)
+    else:
+        pattern = Ty(rust).rust_literal(value, named)
+        # Behind a `&`, so that looking at a value that can't be dropped, or at a part of it, doesn't count as moving it.
+        seen = "&" * (borrow or len(named) > before) + seen
+    for name, t, v in reversed(named[before:]):
+        then = if_same(name, t, v, then, named)
+    return f" if let {pattern} = {seen} {{{then} }}"
+
+
+def witness_body(f, cex, which, start="couplet_"):
+    """What a body starts with so that it gives cex[which] at the counterexample input. At any other input it goes on as before."""
     def equal(name, rust, value):
         ty = Ty(rust)
-        if ty.fields:
+        if ty.fields is not None:
             return [c for fl, t in ty.fields for c in equal(f"{name}.{fl}", t, value[fl])]
         return [f"{name} == {ty.rust_literal(value)}"]
     def plain(rust):
@@ -5804,47 +7131,99 @@ def build_witness(crate_dir, target, root, f, cex, log):
         return bool(ty.bound) or rust == "bool" or rust in SIGNED or rust in STRUCTS and all(
             plain(t) and not name.startswith("field-") for name, t in ty.fields)
     place = lambda p, t: f"*{p}" if p in f.refs and not Ty(t).fields else p   # `x.lo` looks through a reference by itself
-    named = [(p, t) for p, t in f.params if p not in f.unnamed]
+    named = [(p, t) for p, t in f.params if p not in f.unnamed and not is_hidden(t)]   # a hidden one can be any value
     test = " && ".join(c for p, t in named if plain(t) for c in equal(place(p, t), t, cex["inputs"][p]))
+    values = answer_values(f, cex[which])
+    value = values.get("result")
+    literal = "" if f.returns == "()" else "&" * f.returns_ref + Ty(f.returns).rust_literal(value)
+    if f.returns.startswith("&["):
+        # A returned slice has to be borrowed from somewhere. If an input starts with these items, borrow it there.
+        source_name = next((p for p, t in named if t == f.returns and f.refs.get(p) != "&mut" and begins(cex["inputs"][p], value)), None)
+        literal = f"{source_name}.split_at({size(value)}).0" if source_name else literal
+    leave = [leave_behind(p, t, cex["inputs"][p], values[p]) for p, t in late_params(f)]
+    leave += [used_up(p, t) for p, t in named if p not in f.refs]
+    body, parts = " ".join(["", *filter(None, leave), f"return {literal};".replace(" ;", ";")]), Named(start)
+    if test or all(plain(t) for _, t in named):
+        body = f" if {test or 'true'} {{{body} }}"
+    for p, t in named:
+        if not plain(t):
+            behind = p in f.refs and not is_open_list(t) and not t.startswith("Vec<") and t not in TEXTS   # a list looks through a reference by itself
+            lent = "" if t.startswith("&") or f.refs.get(p) == "&" else f"(&{'*' * (p in f.refs)}{p})"
+            body = if_same("*" * behind + p, t, cex["inputs"][p], body, parts, borrow=not behind and not can_drop(t), lent=lent)
+    return body
+
+
+def second_function(source, f, cex, which, start="couplet_"):
+    """The source with one more function behind `f`: with the same head, so the same contract, and a body of its own. That one gives cex[which]
+    at the counterexample input, and at any other it gives what `f` does. Its name, too, or None if it can't call `f`."""
+    if f.unnamed or f.levels:
+        return source, None
+    name = f.name.rpartition("::")[2]
+    marks = re.sub(r"#\[(unsafe\s*\(\s*)?(no_mangle|export_name|link_section)\b[^\]]*\]", "", source[f.first:f.start])   # these name one function only
+    head = re.sub(rf"\bfn\s+{name}\b", f"fn {start}{name}", source[f.start:f.body_open], count=1)
+    call = f"{'Self' if f.method else 'self'}::{name}({', '.join(p for p, _ in f.params)})"   # a parameter can have the function's own name
+    body = seen_from(f.file, witness_body(f, cex, which, start))
+    return f"{source[:f.end]}\n{marks}{head}{{{body} {call} }}\n{source[f.end:]}", f"{f.cname.removesuffix(name)}{start}{name}"
+
+
+def second_proofs(output, target, cname, f, cex, unfolding=""):
+    """Proofs to try for what Rattle still wants to know about the second function: that its answer meets the contract at the counterexample
+    input. The way that convinced AnTT of the pair may do it. If not, it first has to hear that each list in the input is the one there."""
+    goals = open_goals(output, cname)
+    lists = []
+    for p, t in f.params:
+        place = f"known.args.{p}" + {"&": ".now", "&mut": ".old"}.get(f.refs.get(p), "") * (not Ty(t).wrapped)
+        for part, rust in named_parts(t, place):
+            if Ty(rust).item:
+                value = functools.reduce(lambda v, name: v[name], part.removeprefix(place).split(".")[1:], cex["inputs"][p])
+                seen = part + (".now" if Ty(rust).wrapped else "")
+                lists.append((f"length {seen}", value.count) if isinstance(value, Long) else (seen, Ty(f"Vec<{Ty(rust).item}>").literal(value)))
+    lets = "".join(f"let l{i} : {place} ≡ ({value}) = grind in " for i, (place, value) in enumerate(lists))
+    facts = ", ".join(["append-nil"] + [f"l{i}" for i in range(len(lists))])
+    top = "from native.List use length, replicate\nfrom std.List use append-nil\nfrom RattleGenerated.Prelude use ◌≡◌, [], ◌∷◌\n"
+    top += "".join(f"from Rattle.{target}.crate.needs use {goal}-goal\n" for goal in goals)
+    unfold = " ".join(dict.fromkeys(["replicate", *unfolding.split()]))
+    # `first_of` takes only calls of tactics, so a `let` can't stand in it.
+    ways = ["first_of (grind_qf, grind (append-nil))"] + [f"{lets}first_of (grind_qf, grind ({facts}))"] * bool(lists)
+    return [top + "".join(f"pub {goal} {{𝓁}} : {goal}-goal {{𝓁}}\nunfolding {unfold}\n{goal} known = {way}\n" for goal in goals) for way in ways if goals]
+
+
+def build_witness(crate_dir, target, root, f, cex, log, unfolding=""):
+    """Two bodies that differ only at the counterexample input: one returns r, one s.
+    If Rattle verifies both, the contract really allows two results there."""
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
     rt = Ty(f.ret)
     outcome = {}
+    ways = [False, True]
     for which in ["r", "s"]:
         copy = make_copy(crate_dir, f"__witness_{f.cname}_{which}")
         source = (copy / "src" / f.file).read_text()
-        values = answer_values(f, cex[which])
-        value = values.get("result")
-        literal = "" if f.returns == "()" else "&" * f.returns_ref + Ty(f.returns).rust_literal(value)
-        if f.returns == SLICE:
-            # A returned slice has to be borrowed from somewhere. If an input starts with these bytes, borrow it there.
-            source_name = next((p for p, t in named if t == SLICE and f.refs.get(p) != "&mut" and cex["inputs"][p][:len(value)] == value), None)
-            literal = f"{source_name}.split_at({len(value)}).0" if source_name else literal
-        leave = [leave_behind(p, t, cex["inputs"][p], values[p]) for p, t in late_params(f)]
-        leave += [used_up(p, t) for p, t in named if p not in f.refs]
-        patch = " ".join(["", *filter(None, leave), f"return {literal};".replace(" ;", ";")])
-        if test or not named:
-            patch = f" if {test or 'true'} {{{patch} }}"
-        # Match a slice with a pattern: it checks length and bytes at once, and keeps `len` out of the proof. The same for an
-        # Option, a tuple or an enum.
-        for p, t in named:
-            if not plain(t):
-                pattern = Ty(t).rust_literal(cex["inputs"][p], "{}").removeprefix("&")
-                # Behind a `&`, so that looking at a value that can't be dropped doesn't count as moving it.
-                seen = p + ".as_slice()" if t.startswith("Vec<") else ("" if can_drop(t) else "&") + p \
-                    if p not in f.refs or is_open_list(t) else "*" + p
-                if t in TEXTS:
-                    pattern, seen = str(cex["inputs"][p]), p + ".as_bytes()"
-                patch = f" if let {pattern} = {seen} {{{patch} }}"
-        patched = source[:f.body_open + 1] + seen_from(f.file, patch) + source[f.body_open + 1:]
-        (copy / "src" / f.file).write_text(patched)
+        start = unused_start("\n".join(p.read_text(errors="replace") for p in sorted((copy / "src").rglob("*.rt"))))
         proof_file = copy / "proofs" / "Couplet.antt"
-        header = "from RattleGenerated.Prelude use ThisTarget\nmod Couplet ⦃this_target : ThisTarget⦄ where\n"
-        proof_file.write_text(header)
-        ok, output, secs = build(copy, target)
-        proof = "" if ok else witness_proof(output, target, f)
-        if proof:
-            proof_file.write_text(header + proof)
-            ok, output, retry = build(copy, target)
-            secs += retry
+        header, secs = "from RattleGenerated.Prelude use ThisTarget\nmod Couplet ⦃this_target : ThisTarget⦄ where\n", 0
+        if not outcome and any(f"{f.cname}-" in p.read_text(errors="replace") for p in (copy / "proofs").rglob("*.antt") if p != proof_file):
+            ways = [True, False]   # a proof by hand names the goals of this function, and one more `return` would change their names
+        for second in ways:
+            if second:
+                patched, cname = second_function(source, f, cex, which, start)
+                if cname is None:
+                    continue
+            else:
+                patched = source[:f.body_open + 1] + seen_from(f.file, witness_body(f, cex, which, start)) + source[f.body_open + 1:]
+            (copy / "src" / f.file).write_text(patched)
+            proof_file.write_text(header)
+            ok, output, took = build(copy, target)
+            secs += took
+            proof, tries = "", [] if ok else second_proofs(output, target, cname, f, cex, unfolding) if second else [witness_proof(output, target, f)]
+            for proof in filter(None, tries):
+                proof_file.write_text(header + proof)
+                ok, output, took = build(copy, target)
+                secs += took
+                if ok:
+                    break
+            if ok:
+                ways = [second]   # the other body goes the same way
+                break
         shown = shown_inputs(shown_answer(f, cex[which])) if late_params(f) else rt.show(cex[which])
         log(f"  witness {f.name} returning {shown}: {'accepted' if ok else 'refused'} in {secs:.0f} s")
         name = f"{work_name(crate_dir)}__{f.cname}__returns_{which}"
@@ -6058,7 +7437,7 @@ def visible(text):
 
 def is_case(v):
     """Inside Couplet, `Some 3` is ["Some", 3] and `None` is ["None"]. A list can start with a string too: a bool, a char or a text."""
-    return isinstance(v, list) and bool(v) and isinstance(v[0], str) and v[0] not in ("true", "false") and v[0][0] not in "'\""
+    return isinstance(v, list) and bool(v) and isinstance(v[0], str) and not isinstance(v[0], Said) and v[0] not in ("true", "false") and v[0][0] not in "'\""
 
 
 def is_tuple(v):
@@ -6073,7 +7452,13 @@ def show_value(v):
         return "(" + ", ".join(map(show_value, v.values())) + ")"
     if isinstance(v, dict):
         return "{" + ", ".join(f"{k}: {show_value(x)}" for k, x in v.items()) + "}"
-    return "[" + ", ".join(map(show_value, v)) + "]" if isinstance(v, list) else str(v)
+    if not isinstance(v, list):
+        return str(v)
+    # Nobody counts 128 zeroes. In a long list, an item that comes many times in a row is there once, with its number.
+    runs = [(item, len(list(same))) for item, same in itertools.groupby(map(show_value, v))]
+    if len(v) > 24 and len(runs) == 1:
+        return f"[{runs[0][0]}; {len(v)}]"
+    return "[" + ", ".join(f"{item} ({n} times)" if len(v) > 24 and n > 7 else ", ".join([item] * n) for item, n in runs) + "]"
 
 
 def json_value(v):
@@ -6123,13 +7508,15 @@ def detail_of(e):
             text += f" ({e['why']})"
         elif e["verdict"] == "loose" and "keep_error" in e:
             text += f" (kept part wasn't proved: {e['keep_error']})"
-        return text
+        text += f"; only this crate's own code can make such {' or '.join(map(an, e['made_inside']))}" if "made_inside" in e else ""
+        return text + "; no computer has room for that input" * ("too_big" in e)
     if "example" in e:
         return f"{shown_inputs(e['example'])} → {e['why']}"
     if e["verdict"] == "tight":
         exists = e.get("existence", "")
-        where = SHORT_LISTS if SHORT_LISTS in exists else " at the inputs tried, others weren't checked" * ("weren't checked" in exists)
-        return f"proved by {e['strategy']}" + f"; a result exists{where}" * bool(where)
+        where = next((words for words in (SHORT_LISTS, BY_RATTLE) if words in exists), " at the inputs tried, others weren't checked" * ("weren't checked" in exists))
+        seen = f"; what counts of {' or '.join(map(an, e['as_modeled']))} is what its model shows" if "as_modeled" in e else ""
+        return f"proved by {e['strategy']}" + f"; a result exists{where}" * bool(where) + seen
     return e.get("why", "")
 
 
@@ -6226,6 +7613,8 @@ def show_card(report, settings, wanted=False, most=3, longest=24):
         said = f"at {where}, at most one result passes"
         if SHORT_LISTS in entry["existence"]:
             said += ", and exactly one with lists of up to a million items"
+        elif BY_RATTLE in entry["existence"]:
+            said += ", and exactly one unless the code runs out of room"
         elif "every allowed input" in entry["existence"] and "tried" not in entry["existence"]:
             said = f"at {where}, exactly one result passes"
     print(f"\n  {paint(word, color_for(entry['verdict'], settings), use_color)}  {visible(said)}")
@@ -6402,6 +7791,12 @@ def strengthen(args):
     return code
 
 
+def minutes(text):
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", text):
+        raise argparse.ArgumentTypeError(f"give whole minutes, like 30, and not {text}")
+    return int(text)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="couplet", description=__doc__.split("\n\n")[0])
     parser.add_argument("--version", action="version", version=f"couplet {__version__}")
@@ -6409,6 +7804,7 @@ def main():
     check = sub.add_parser("check", help="check each pub function's contract")
     check.add_argument("crates", nargs="+", help="crate folders: from here, from Couplet's folder, from rattle/, or absolute")
     check.add_argument("--no-witness", action="store_true", help="hide witness details in the report")
+    check.add_argument("--minutes", type=minutes, metavar="N", help=f"time for one crate, {CRATE_LIMIT // 60} minutes if you don't say. What's still open then is DRAFT")
     check.add_argument("--private", action="store_true", help="include private functions and methods")
     check.add_argument("--no-fail", action="store_true", help="exit 0 for any verdict, still fail on errors or skipped crates")
     check.add_argument("--plain", action="store_true", help="plain verdict names: tight, loose, unknown...")
@@ -6472,8 +7868,11 @@ def require_builder(crate_dir):
 
 
 def run_check(args):
+    global CRATE_LIMIT, BATCH_LIMIT
     if args.command != "check":
         return {"strengthen": strengthen, "read": read, "compare": compare}[args.command](args)
+    if args.minutes:   # whoever gives a crate more time wants each of them to have it
+        CRATE_LIMIT, BATCH_LIMIT = args.minutes * 60, float("inf")
     crates = [(arg, find_crate(arg)) for arg in args.crates]
     for _, crate_dir in crates:
         require_builder(crate_dir)

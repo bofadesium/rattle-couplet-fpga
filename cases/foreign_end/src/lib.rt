@@ -1,0 +1,26 @@
+// Ends the program where no clock fits, with a function of the C library. It has no body here, so Rattle takes its `#[total]` at its word.
+#![targets("x86_64-linux")]
+
+unsafe extern "C" /* the { C } library */ {
+    #[total]
+    safe fn abort() -> !;
+}
+
+// In minutes. What a contract sees is the hour.
+#[derive(Clone, Copy)]
+pub struct Clock { minutes: u16 }
+impl core::marker::Model for Clock {
+    ghost Value = { ℕ };
+    ghost Clock = { λ minutes. minutes / 60 };
+}
+
+// Minutes fit into 16 bits, so no clock shows an hour past 1092.
+#[total]
+pub fn at(h: u16) -> Clock
+    ensures { result ≡ h }
+{
+    if 1092 < h {
+        abort();
+    }
+    Clock { minutes: h * 60 }
+}

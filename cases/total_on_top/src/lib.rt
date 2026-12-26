@@ -1,0 +1,42 @@
+// `#![total]` up here marks every function in the crate, unless one says something else itself.
+#![total]
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+
+/// In minutes. What a contract sees is the hour.
+#[derive(Clone, Copy)]
+pub struct Clock { minutes: u16 }
+
+impl Model for Clock {
+    ghost Value = { ℕ };
+    ghost Clock = { λ minutes. minutes / 60 };
+}
+
+// Tight. Couplet can't make a clock, but Rattle has proved that this one always comes back with one.
+pub fn at(h: u8) -> Clock
+    ensures { result ≡ h }
+{ Clock { minutes: h as u16 * 60 } }
+
+// The same contract. This one may stop with no clock, so nothing says that there is one for every `h`.
+#[partial]
+pub fn by_day(h: u8) -> Clock
+    ensures { result ≡ h }
+{
+    assert!(h < 24);
+    at(h)
+}
+
+// Its own clause says when it stops, and that counts instead.
+pub fn by_night(h: u8) -> Clock
+    panics_only_if { h < 20 }
+    ensures { result ≡ h }
+{
+    assert!(19 < h);
+    at(h)
+}
+
+// Loose: any later hour will do.
+pub fn later(h: u8) -> u8
+    ensures { h ≤ result }
+{ h }

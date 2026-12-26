@@ -1,7 +1,7 @@
-# 5 bytes fit in 1 block of 16, and in 2.
+# 77 bytes fit in 5 blocks of 16, and `most` lets 6 through as well.
 [[attempt]]
 kind = "counterexample"
-inputs = { size = 5 }
-r = 1
-s = 2
-unfolding = "Rattle.shut_spec.specs.room"
+inputs = { size = 77 }
+r = 5
+s = 6
+unfolding = "Rattle.shut_spec.specs.room Rattle.shut_spec.specs.most"

@@ -1,40 +1,41 @@
 #![targets("x86_64-linux")]
 
-// How many blocks of 16 bytes hold more than `size` bytes? All six contracts are the same, and loose: more fit too.
-// Couplet can't see inside `room`, so it needs a saved attempt that names it. attempts/ has one attempt for each.
+// How many blocks of 16 bytes hold more than `size` bytes? All six contracts are the same: as few as possible, but at
+// one size any number up to 9 is fine. That size stands inside `most`, where Couplet can't see it, so it needs a saved
+// attempt that names it. attempts/ has one attempt for each.
 
 pub fn right_pair(size: u8) -> u8
-    ensures { size < specs.room result }
+    ensures { size < specs.room result × result ≤ specs.most size }
 {
-    16
+    size / 16 + 1
 }
 
 pub fn wrong_pair(size: u8) -> u8
-    ensures { size < specs.room result }
+    ensures { size < specs.room result × result ≤ specs.most size }
 {
-    16
+    size / 16 + 1
 }
 
 pub fn no_name(size: u8) -> u8
-    ensures { size < specs.room result }
+    ensures { size < specs.room result × result ≤ specs.most size }
 {
-    16
+    size / 16 + 1
 }
 
 pub fn unknown_name(size: u8) -> u8
-    ensures { size < specs.room result }
+    ensures { size < specs.room result × result ≤ specs.most size }
 {
-    16
+    size / 16 + 1
 }
 
 pub fn free_text(size: u8) -> u8
-    ensures { size < specs.room result }
+    ensures { size < specs.room result × result ≤ specs.most size }
 {
-    16
+    size / 16 + 1
 }
 
 pub fn hidden(size: u8) -> u8
-    ensures { size < specs.room result }
+    ensures { size < specs.room result × result ≤ specs.most size }
 {
-    16
+    size / 16 + 1
 }

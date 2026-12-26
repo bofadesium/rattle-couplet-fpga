@@ -1,0 +1,4 @@
+use crate::Move;
+
+#[derive(Clone, Copy)]
+pub struct Line { pub first: Move, pub long: u16 }

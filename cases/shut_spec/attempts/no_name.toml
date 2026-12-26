@@ -1,6 +1,6 @@
-# The right pair, but nothing says to look inside `room`.
+# The right pair, but nothing says to look inside `room` and `most`.
 [[attempt]]
 kind = "counterexample"
-inputs = { size = 5 }
-r = 1
-s = 2
+inputs = { size = 77 }
+r = 5
+s = 6

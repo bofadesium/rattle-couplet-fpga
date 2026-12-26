@@ -62,7 +62,7 @@ line that the report shows next to the verdict, except for a ONE-LINER on the ca
 
 | verdict | name | Details |
 | --- | --- | --- |
-| `tight` | ONE-LINER | `strategy` names the uniqueness proof. `allowed_input` is one input AnTT confirmed `requires` allows; it's left out when there is no `requires`. `answer` is one of the inputs where AnTT confirmed that a result passes, with that `result`. `existence` begins with "total and verified; " for a `#[total]` function. |
+| `tight` | ONE-LINER | `strategy` names the uniqueness proof. `allowed_input` is one input AnTT confirmed `requires` allows; it's left out when there is no `requires`, and no ghost field in what comes in. `answer` is one of the inputs where AnTT confirmed that a result passes, with that `result`; it's left out if only Rattle's proof says so. `existence` begins with "total and verified; " for a `#[total]` function. |
 | `loose` | COUPLET | `strategy` and `counterexample` show how two results pass. `keep_error` appears if a ledger `keep` failed. |
 | `accepted` | FREE VERSE | Same as loose, plus the reason in `why`, and `keep` if accepted with `--keep`. |
 | `changed` | REVISED | Same as loose, plus the change in `why`. |
@@ -72,13 +72,14 @@ line that the report shows next to the verdict, except for a ONE-LINER on the ca
 DRAFT has one of six reasons. `unsupported` means Couplet can't read or check this signature or contract. `build`
 means a build failed or didn't give a usable answer. `timeout` means a build ran out of time. `undecided` means the
 checks ran without settling the question. `no_input` means at most one result passes, but Couplet found no input
-that `requires` allows, so the promise may cover nothing; `allowed_input` is `null` there. `no_answer` means at
-most one result passes, but at the input in `example` Couplet found no result that does, so the contract may be
-impossible there. When Couplet can't try the input that AnTT names, there is no `example`, and `why` names it.
+that `requires` and the ghost fields allow, so the promise may cover nothing; `allowed_input` is `null` there.
+`no_answer` means at most one result passes, but at the input in `example` Couplet found no result that does, so the
+contract may be impossible there. When Couplet can't try the input that AnTT names, there is no `example`, and `why`
+names it.
 There is none either when every input Couplet tried has a result, but the function has a type like `Option`, `Vec`
-or `struct Wrap(u8)`, a signed number, a `u128`, a `char`, a text or a reference other than `&[u8]`, and nobody has
-proved that every allowed input has one: AnTT couldn't, and Rattle's proof of `#[total]` isn't there or doesn't
-count. None of these is a pass.
+or `struct Wrap(u8)`, a struct from another crate, a signed number, a `u128`, a `char`, a text or a reference other
+than `&[u8]`, and nobody has proved that every allowed input has one: AnTT couldn't, and Rattle's proof of `#[total]`
+isn't there or doesn't count. None of these is a pass.
 
 A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers, booleans are the
 strings `"true"` and `"false"`, and structs are objects keyed by field. A `char` or a text is a string that holds
@@ -91,18 +92,27 @@ AnTT confirmed that a result passes without Couplet knowing which. When requeste
 result to `accepted` or `refused` for the patched body. COUPLET requires the confirming lemma and both verified
 bodies, even with `--no-witness`.
 
-In these values, a struct whose fields have no names, like `struct Wrap(u8)`, is an array, as a tuple is. A
-function that Couplet didn't check has no `changes`.
+In these values, a struct whose fields have no names, like `struct Wrap(u8)`, is an array, as a tuple is. One without
+fields is its name, `"Full"`. Two more kinds of strings can stand where a value would. `"any Clock"` is an input of a
+type that hides its insides: what the entry says holds for every value of it. `"[0; 1048577]"` is a list that's too long
+to write out, the item and how many times it's in there. A text that long is `"&\"a\".repeat(1048577)"`. A function that
+Couplet didn't check has no `changes`.
 
-A function can also have `contract`, its `hash`, `hash_error`, notes on `strategies` tried and an `existence` note.
-`contract` is the full unfolded contract when Couplet could read it whole, or what the probe printed when it
-couldn't. For a ONE-LINER, `existence` says how sure it is that a result exists: "a result exists for every allowed
-input" when AnTT proved that, or "a result confirmed at every allowed input tried, other inputs weren't checked". A
-function that makes a list longer has "a result exists for every allowed input with lists of up to a million items,
-longer ones weren't checked". `hash` is `full2-` followed by 32 hex digits of SHA-256, or `null` if the contract
-couldn't be read whole (`hash_error` gives one line on why). It covers the full contract, the signature's types,
-and the crate's files that can change what the contract means, not other crates. Use `verdict` for the decision.
-Ignore fields you don't recognize.
+A function can also have `contract`, its `hash`, `hash_error`, notes on `strategies` tried and an `existence`
+note. `contract` is the full unfolded contract when Couplet could read it whole, or what the probe printed when
+it couldn't. For a ONE-LINER, `existence` says how sure it is that a result exists: "a result exists for every
+allowed input" when AnTT proved that, or "a result confirmed at every allowed input tried, other inputs weren't
+checked". A function that makes a list longer has "a result exists for every allowed input with lists of up to
+a million items, longer ones weren't checked". For a `#[total]` function it can be "a result exists for every
+allowed input unless the code runs out of room, by Rattle's proof of #[total]". `as_modeled` lists the types
+with a model in what the function gives back. Two answers that look alike in the model are one answer there.
+`made_inside` lists the crate's own types with a private field among the parameters of a COUPLET. Only the
+crate's own code can make such an input, so check that some of it does. `too_big` is `true` if no computer has
+room for the input of a COUPLET, a list of more than 2^56 bytes.
+
+`hash` is `full2-` followed by 32 hex digits of SHA-256, or `null` if the contract couldn't be read whole
+(`hash_error` gives one line on why). It covers the full contract, the signature's types, and the crate's files that
+can change what the contract means, not other crates. Use `verdict` for the decision. Ignore fields you don't recognize.
 
 `work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one checked crate. Both use
 the same entries as stdout, and in the first one a crate outside a checkout has its `folder` too.

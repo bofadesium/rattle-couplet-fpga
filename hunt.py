@@ -99,9 +99,14 @@ def as_value(rust, words):
     return int(next(words))
 
 
+def module_of(rust):
+    """The module whose door handles this type: the one that defines it, since only that one sees private fields. A type from next door
+    has none, so the root does."""
+    return "" if rust in couplet.NEXT_DOOR else couplet.HOMES[rust][1]
+
+
 def home(rust):
-    """The path of the door in the module that defines this type. Only that module sees private fields."""
-    return "::".join(filter(None, ["crate", couplet.HOMES[rust][1], DOOR]))
+    return "::".join(filter(None, ["crate", module_of(rust), DOOR]))
 
 
 def with_parts(name, fields, parts):
@@ -211,20 +216,20 @@ def doors(functions, modules):
             below.setdefault("::".join(parts[:n]), {}).setdefault(parts[n], []).append(f)
     own = {}   # module: its types that take part
     for rust in dict.fromkeys(p for f in functions for t in f.types for p in couplet.parts_of(t) if p in couplet.own_types()):
-        own.setdefault(couplet.HOMES[rust][1], []).append(rust)
+        own.setdefault(module_of(rust), []).append(rust)
     found = {}
     for module in dict.fromkeys(["", *below, *own, *(f.module for f in functions)]):
         lines = [(f"pub mod {DOOR} {{", None), ("#![dialect(Rust)]", None), ("use super::*;", None)]
         lines += [(line, None) for line in ROOT.split("\n")] if not module else [(f"use crate::{DOOR}::CoupletNumbers;", None)]
         for rust in own.get(module, []):
-            ty, v = Ty(rust), "couplet_v"
+            ty, v, way = Ty(rust), "couplet_v", couplet.NEXT_DOOR.get(rust, (None, f"super::{rust}"))[1]
             if ty.variants:
-                make, show = cases_made(ty, f"super::{rust}::"), cases_printed(ty, f"super::{rust}::", v, 0)
+                make, show = cases_made(ty, f"{way}::"), cases_printed(ty, f"{way}::", v, 0)
             else:
-                make = with_parts(f"super::{rust}", ty.fields, [made(t) for _, t in ty.fields])
+                make = with_parts(way, ty.fields, [made(t) for _, t in ty.fields])
                 show = " ".join(printed(t, f"(&{v}.{name.removeprefix('field-')})") for name, t in ty.fields)
-            lines += [(f"#[unconfined] pub fn make_{rust}(couplet_t: &mut CoupletNumbers) -> super::{rust} {{ {make} }}", rust),
-                      (f"#[unconfined] pub fn show_{rust}({v}: &super::{rust}) {{ {show} }}", rust)]
+            lines += [(f"#[unconfined] pub fn make_{rust}(couplet_t: &mut CoupletNumbers) -> {way} {{ {make} }}", rust),
+                      (f"#[unconfined] pub fn show_{rust}({v}: &{way}) {{ {show} }}", rust)]
         lines.append(("#[unconfined] pub fn arms(couplet_f: u128, couplet_t: &mut CoupletNumbers) { match couplet_f {", None))
         lines += [(f"{f.number} => {{ {arm(f)} }}", f.name) for f in functions if f.module == module]
         lines += [(f"{' | '.join(str(f.number) for f in inside)} => super::{name}::{DOOR}::arms(couplet_f, couplet_t),", None)
@@ -366,7 +371,7 @@ class Runner:
         self.root = f"src/{root.name}"
         if folder.exists():
             shutil.rmtree(folder)
-        shutil.copytree(crate_dir / "src", folder / "src")
+        couplet.copy_tree(crate_dir / "src", folder / "src")
         self.texts = {}
         for file, module in self.modules.items():
             text = (folder / "src" / file).read_text()

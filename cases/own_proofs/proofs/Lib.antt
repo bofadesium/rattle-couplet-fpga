@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.own_proofs.crate.needs use at_least-returns-goal, impl-Buf-clear-returns-goal, impl-Buf-clear_all-returns-goal, same-returns-goal
+
+pub impl-Buf-clear-returns {𝓁} : impl-Buf-clear-returns-goal {𝓁}
+impl-Buf-clear-returns known = grind_qf
+
+pub impl-Buf-clear_all-returns {𝓁} : impl-Buf-clear_all-returns-goal {𝓁}
+impl-Buf-clear_all-returns known = grind_qf
+
+pub at_least-returns {𝓁} : at_least-returns-goal {𝓁}
+at_least-returns known = grind_qf
+
+pub same-returns {𝓁} : same-returns-goal {𝓁}
+same-returns known = grind

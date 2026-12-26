@@ -28,11 +28,12 @@ wrong path, stops it with one line that says what to type instead.
 | `tight` | ONE-LINER | AnTT proved at most one result per input. | Say it is tight. Quote `strategy`. |
 | `loose` | COUPLET | Two results pass for one input. | Show them, then tighten (below). |
 | `unknown` | DRAFT | Couplet couldn't decide. | Say DRAFT and quote `why`. Don't call it tight. |
-| `impossible` | WRITER'S BLOCK | Some allowed input has no result, or `requires` contradicts itself. | Say so. Fix the contract or the `requires`. |
+| `impossible` | WRITER'S BLOCK | Some allowed input has no result, or no input is allowed. | Say so. Fix the contract, the `requires` or the ghost field. |
 | `accepted` | FREE VERSE | The user accepted this contract as loose. | Leave it. |
 | `changed` | REVISED | An accepted contract changed since. | Tell the user. It needs their review again. |
 
-4. Rerun after every contract change, until each function you touched is ONE-LINER, or the user has decided.
+4. Rerun after every contract change, until each function you touched is ONE-LINER, or the user has decided. If `why`
+   says that a crate ran out of time, run it again with `--minutes 30`.
 
 To see what a contract allows before you change it, run `./couplet read CRATE FUNCTION --at x=3 y=9`. It lists
 results that AnTT confirmed as allowed and as refused at that input.
@@ -49,7 +50,9 @@ If the crate has callers, compare it with the version they use before you finish
 `counterexample.inputs` is the input, and `counterexample.r` and `counterexample.s` are two different answers that
 both satisfy the contract. `witness` says whether Rattle verified a body for each. If the entry has `changes`, an
 answer is what the function returns together with what each of those `&mut` parameters holds after the call. Then the
-returned values can be the same, and the `ensures` has to pin the rest too. Show the user all of it, in words:
+returned values can be the same, and the `ensures` has to pin the rest too. If it has `made_inside`, only the crate's own
+code can make that input, so say that as well. If it has `too_big`, no computer has room for that input. Then it may be
+fine as it is, so ask the user. Show the user all of it, in words:
 
 > `bigger(x: 0, y: 0)`: both 1 and 0 satisfy `x ≤ result × y ≤ result`, and Rattle verified a body
 > returning each.

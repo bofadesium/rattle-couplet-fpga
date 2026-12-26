@@ -1,0 +1,30 @@
+// This crate proves its goals by hand and has no default tactic. So a `return` in front of a body would leave goals that nobody proves,
+// and Couplet shows its two answers with a second function instead.
+#![targets("x86_64-linux")]
+
+#[derive(Clone, Copy)]
+pub struct Buf { bytes: [u8; 2], used: u8 }
+
+impl Buf {
+    // It says nothing about the bytes that's left behind.
+    #[total]
+    pub fn clear(&mut self)
+        ensures { self.new.used ≡ 0 }
+    { self.used = 0; }
+
+    #[total]
+    pub fn clear_all(&mut self)
+        ensures { self.new ≡ record { bytes = 0 ∷ 0 ∷ []; used = 0 } }
+    { *self = Buf { bytes: [0, 0], used: 0 }; }
+}
+
+#[total]
+pub fn at_least(x: u8) -> u8
+    ensures { x ≤ result }
+{ x }
+
+// False always keeps this promise. Before Rattle takes the second function's true at one input, it has to hear what's in the two arrays there.
+#[total]
+pub fn same(a: [u8; 2], b: [u8; 2]) -> bool
+    ensures { result ≡ true → (j : ℕ) → j < 2 → specs.get_or a j 0 ≡ specs.get_or b j 0 }
+{ a[0] == b[0] && a[1] == b[1] }

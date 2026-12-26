@@ -1,0 +1,29 @@
+use core::marker::Model;
+
+mod back;
+pub use back::Knob;
+
+pub struct Dial { pub turn: u8, ghost low: { turn ≤ 12 } }
+#[derive(Clone, Copy)]
+pub struct Shade { dark: bool }
+
+impl Model for Shade {
+    ghost Value = { Bool };
+    ghost Shade = { λ dark. dark };
+}
+
+// Tight, because a dial never goes over 12.
+#[total]
+pub fn turn_of(d: &Dial) -> u8
+    ensures { d.now.turn ≤ 12 → result ≡ d.now.turn }
+{ d.turn }
+
+#[total]
+pub fn light() -> Shade
+    ensures { result ≡ false }
+{ Shade { dark: false } }
+
+#[total]
+pub fn light_weak(n: u8) -> (Shade, u8)
+    ensures { result.0 ≡ false }
+{ (Shade { dark: false }, n) }

@@ -2,7 +2,9 @@
 
 // `[u8; 0]` and `()` take no room. So a list of them can be as long as a usize counts, and a computer holds it.
 
+use core::marker::Model;
 use std::vec::Vec;
+ghost { from native.List use length };
 
 // Nothing passes at x = 71, with any list.
 pub fn gap(list: Vec<[u8; 0]>, x: u32) -> bool
@@ -29,6 +31,16 @@ pub fn one_more(list: Vec<()>) -> Vec<()>
     ensures { result ≡ tt ∷ list }
 { loop {} }
 
+// The same with the mark. A body that runs out of memory keeps to it, so Rattle's proof doesn't say that there's an answer.
+#[total]
+pub fn one_more_total(list: Vec<()>) -> Vec<()>
+    ensures { result ≡ list ++ [ tt ] }
+{
+    let mut list = list;
+    list.push(());
+    list
+}
+
 // These two are fine for every list. Bytes do take room, so a list of them is never that long.
 pub fn how_long(list: Vec<[u8; 0]>) -> usize
     ensures { result ≡ length list }
@@ -37,3 +49,55 @@ pub fn how_long(list: Vec<[u8; 0]>) -> usize
 pub fn count_bytes(list: Vec<u8>) -> usize
     ensures { result ≡ length list + 1 }
 { loop {} }
+
+// What a contract sees of this row is how long it is. Tiles take no room, so there is a longest row, and nothing is one longer.
+pub struct Tiles { row: Vec<()> }
+impl Model for Tiles {
+    ghost Value = { ℕ };
+    ghost Tiles = { λ row. length row };
+}
+impl Tiles {
+    #[total]
+    pub fn one_more(self) -> Tiles
+        ensures { result ≡ self + 1 }
+    {
+        let mut row = self.row;
+        row.push(());
+        Tiles { row }
+    }
+}
+
+// Neither does a dot. There's only one kind of it, so there's nothing to write down.
+pub enum Dot { Round = 7 }
+pub struct Dots { row: Vec<Dot> }
+impl Model for Dots {
+    ghost Value = { ℕ };
+    ghost Dots = { λ row. length row };
+}
+impl Dots {
+    #[total]
+    pub fn one_more(self) -> Dots
+        ensures { result ≡ self + 1 }
+    {
+        let mut row = self.row;
+        row.push(Dot::Round);
+        Dots { row }
+    }
+}
+
+// Bricks do take room, and there's never room for that many.
+pub struct Bricks { row: Vec<u8> }
+impl Model for Bricks {
+    ghost Value = { ℕ };
+    ghost Bricks = { λ row. length row };
+}
+impl Bricks {
+    #[total]
+    pub fn one_more(self) -> Bricks
+        ensures { result ≡ self + 1 }
+    {
+        let mut row = self.row;
+        row.push(0);
+        Bricks { row }
+    }
+}

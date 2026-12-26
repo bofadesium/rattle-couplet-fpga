@@ -1,0 +1,8 @@
+// This `std` is the crate's own, and so is its Vec. All that a contract ever sees of one is an empty list.
+use ::core::marker::Model;
+
+pub struct Vec<T> { first: Option<T>, more: u8 }
+impl<T> Model for Vec<T> {
+    ghost Value = { List T };
+    ghost Vec = { λ first more. [] };
+}

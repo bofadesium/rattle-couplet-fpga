@@ -1,0 +1,22 @@
+// This trait has methods with the names of the library's own. On a list that a function owns, a call like `list.as_slice()` goes to
+// the trait. So a body that Couplet writes has to say which one it means.
+pub trait Parts {
+    fn as_slice(self) -> &'static [u8];
+    fn as_bytes(self) -> &'static [u8];
+}
+impl Parts for Vec<u8> {
+    fn as_slice(self) -> &'static [u8] { &[255, 255] }
+    fn as_bytes(self) -> &'static [u8] { &[255, 255] }
+}
+impl Parts for String {
+    fn as_slice(self) -> &'static [u8] { &[255, 255] }
+    fn as_bytes(self) -> &'static [u8] { &[255, 255] }
+}
+
+pub fn list(list: Vec<u8>) -> u8
+    ensures { result ≤ 1 }
+{ 0 }
+
+pub fn letters(text: String) -> u8
+    ensures { result ≤ 1 }
+{ 0 }

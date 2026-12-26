@@ -1,0 +1,14 @@
+use house::{Move, Side};
+ghost { from Rattle.house.types use Left, Right };
+
+pub fn left(m: Move) -> u8
+    ensures { result ≡ m.at }
+{ m.at }
+
+pub fn put(m: &mut Move)
+    ensures { m.new.at ≡ m.old.at }
+{ m.by = 0; }
+
+pub fn is_left(s: &Side) -> bool
+    ensures { elim s.now [ Left ↦ result ≡ true | Right k ↦ result ≡ false ] }
+{ match s { Side::Left => true, Side::Right(_) => false } }

@@ -1,0 +1,4 @@
+pub const ROW: usize = super::KEY - 1;
+// Not the one in the file above, and nobody uses it.
+pub const KEY: usize = 9;
+pub type Word = u16;

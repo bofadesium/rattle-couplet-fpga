@@ -1,0 +1,48 @@
+// Rattle has a name for every contract. These are easy to get wrong, and then Couplet would read the contract of something else.
+
+pub mod std;
+use self::std::vec::Vec;
+
+macro_rules! limit {
+    ($n:expr) => { const LIMIT: u8 = $n; };
+}
+
+// Two blocks that share a name, as in `twins`. But this one has a macro in it, so it's the one that gets the number.
+pub struct Lamp { pub n: u8 }
+impl Lamp {
+    limit!(9);
+
+    // Loose, and the other one isn't.
+    pub fn dim(n: u8) -> u8
+        ensures { result ≤ n }
+    { n / 2 }
+}
+
+pub struct _Lamp { pub n: u8 }
+impl _Lamp {
+    pub fn dim(n: u8) -> u8
+        ensures { result ≡ n / 2 }
+    { n / 2 }
+}
+
+// This name is one of Rust's own words.
+#[total]
+pub fn r#loop(n: u8) -> u8
+    ensures { result ≡ n }
+{ n }
+
+// The struct has this name first. So Rattle calls the function `item-2::watt`.
+pub struct watt { pub n: u8 }
+pub fn watt(n: u8) -> u8
+    ensures { result ≡ n }
+{ n }
+
+// The crate has its own `std`, with a Vec that always looks empty to a contract. So nothing passes here. With the Vec that everybody knows, one answer would.
+pub fn just(n: u8) -> Vec<u8>
+    ensures { result ≡ [ n ] }
+{ loop {} }
+
+// And none of that is a reason to turn this one down.
+pub fn plain(n: u8) -> u8
+    ensures { result ≡ n }
+{ n }
