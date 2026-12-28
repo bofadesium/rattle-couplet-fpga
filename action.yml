@@ -1,4 +1,4 @@
-name: Couplet
+name: 'Couplet Testbench Agent'
 description: Finds Rattle contracts that two different results can both satisfy
 inputs:
   crates:
